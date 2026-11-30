@@ -1,5 +1,7 @@
 package com.soledad.inventariopapeleria.producto.dominio;
 
+import jakarta.persistence.EnumeratedValue;
+
 /**
  * Tarifa de IVA (RN-09). Precio de venta incluye IVA (RN-04).
  */
@@ -9,6 +11,7 @@ public enum TarifaIva {
     IVA_0("0"),
     EXCLUIDO("EXCLUIDO");
 
+    @EnumeratedValue
     private final String valor;
 
     TarifaIva(String valor) {

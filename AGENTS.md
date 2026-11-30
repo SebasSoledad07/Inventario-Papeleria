@@ -18,7 +18,7 @@ API REST para inventario y ventas de papelería en Colombia (COP). Backend monol
 
 ## Qué falta por desarrollar
 
-1. **Transversal:** paquete `integracion` con Testcontainers aún no existe pese a estar en el pom; pruebas con tablas de casos para IVA (RN-11), costo promedio (RN-23), consecutivo (RN-31) y descuentos (D-1).
+1. **Transversal:** ampliar las pruebas con tablas de casos para IVA (RN-11), costo promedio (RN-23), consecutivo (RN-31) y descuentos (D-1).
 2. **Decisiones pendientes:** D-1, D-2, D-4 (implementación provisional en `AdminInicialRunner`), D-5, D-6. D-3 resuelta → RN-46. (D-1, D-2, D-5 se implementaron siguiendo la propuesta; marcar `// PENDIENTE-DECISION-n` hasta confirmación.)
 3. **Desviación a resolver:** `ProductoService.crear` asigna `stockInicial` directamente (escribe stock desde `producto`); decidir si debe pasar por `InventarioService` (RN-20).
 4. **Fase 6 (futura):** facturación electrónica DIAN (fuera de v1).
@@ -26,7 +26,8 @@ API REST para inventario y ventas de papelería en Colombia (COP). Backend monol
 ## Comandos (Windows, usa el wrapper)
 
 - `./mvnw spring-boot:run` — arrancar (requiere PostgreSQL arriba).
-- `./mvnw test` — no requiere Docker: el `@SpringBootTest` de contexto conecta a la BD configurada (por defecto `localhost:5435`).
+- `./mvnw test` — pruebas unitarias y de arquitectura, sin Docker.
+- `./mvnw verify` — añade pruebas de integración con Testcontainers y PostgreSQL 16. Requiere Docker activo. Es el comando de CI.
 - `./mvnw -DskipTests package` — generar el JAR.
 - No hay linter (ni checkstyle/spotless); verificación = compilación + ArchUnit + tests.
 - BD: `docker-compose.yml` mapea `5435:5432` (`papeleria_db`/`app_papel`). Copia `.env.example` → `.env` (o define `DB_CLAVE`): el password del compose no coincide con el default de `application.properties`.
@@ -82,5 +83,5 @@ Orden obligatorio. Al terminar cada fase: criterios de aceptación de `docs/07` 
 
 ## Pruebas
 
-- Paquetes actuales: `unitarias` (clases puras, sin Spring), `arquitectura` (ArchUnit) y el `@SpringBootTest` de contexto (requiere BD real arriba). Aún no existe `integracion` con Testcontainers.
+- Paquetes actuales: `unitarias` (clases puras, sin Spring), `arquitectura` (ArchUnit) e `integracion` (MockMvc, Testcontainers y migraciones Flyway).
 - Registros críticos (IVA RN-11, costo promedio RN-23, consecutivo RN-31, descuentos D-1) requieren pruebas con tablas de casos, no solo caso feliz.
