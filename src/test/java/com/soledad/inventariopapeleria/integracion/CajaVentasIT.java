@@ -147,8 +147,7 @@ class CajaVentasIT {
         long productoId = crearProducto(1);
         var admin = iniciarSesion("admin", Rol.ADMIN);
         var bodega = iniciarSesion("bodega", Rol.BODEGUERO);
-        long proveedorId = jdbc.sql("INSERT INTO proveedores (razon_social, nit) VALUES ('Proveedor', '123') RETURNING id")
-                .query(Long.class).single();
+        long proveedorId = crearProveedorCompra();
         String ruta = "/api/inventario/compras";
         api.perform(post(ruta).session(bodega).contentType(MediaType.APPLICATION_JSON).content("""
                         {"proveedorId":%d,"numeroFactura":"F-001",
@@ -161,6 +160,111 @@ class CajaVentasIT {
                 .andExpect(jsonPath("$.detalle[0].costoUnitario").doesNotHaveJsonPath());
         api.perform(get(ruta + "/" + compraId).session(admin)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.detalle[0].costoUnitario").value(500));
+    }
+
+    @Test
+    void altaConStockRegistraUnaEntradaInicialEnElKardex_RN20_RN21() throws Exception {
+        var bodega = iniciarSesion("bodega", Rol.BODEGUERO);
+        long categoriaId = crearCategoria();
+
+        darDeAlta(bodega, categoriaId, "2000000000008", "UNIDAD", 7)
+                .andExpect(status().isOk()).andExpect(jsonPath("$.stock").value(7));
+
+        long productoId = jdbc.sql("SELECT id FROM productos").query(Long.class).single();
+        assertThat(stock(productoId)).isEqualTo(7);
+        api.perform(get("/api/inventario/productos/{id}/kardex", productoId).session(bodega))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].productoId").value((int) productoId))
+                .andExpect(jsonPath("$[0].tipo").value("STOCK_INICIAL"))
+                .andExpect(jsonPath("$[0].cantidad").value(7))
+                .andExpect(jsonPath("$[0].stockResultante").value(7))
+                .andExpect(jsonPath("$[0].usuarioNombre").value("bodega"))
+                .andExpect(jsonPath("$[0].fecha").isNotEmpty())
+                .andExpect(jsonPath("$[0].referencia", containsString("2000000000008")));
+    }
+
+    @Test
+    void altaEnCeroNoGeneraMovimientoYRechazaExistenciasInvalidas_RN19_RN20_RN24() throws Exception {
+        var admin = iniciarSesion("admin", Rol.ADMIN);
+        long categoriaId = crearCategoria();
+        darDeAlta(admin, categoriaId, "2000000000008", "UNIDAD", 0)
+                .andExpect(status().isOk()).andExpect(jsonPath("$.stock").value(0));
+        darDeAlta(admin, categoriaId, "2000000000015", "SERVICIO", null)
+                .andExpect(status().isOk()).andExpect(jsonPath("$.stock").value(0));
+        darDeAlta(admin, categoriaId, "2000000000022", "UNIDAD", -1).andExpect(status().isBadRequest());
+        darDeAlta(admin, categoriaId, "2000000000039", "SERVICIO", 1).andExpect(status().isBadRequest());
+
+        assertThat(entero("SELECT count(*) FROM productos")).isEqualTo(2);
+        assertThat(entero("SELECT count(*) FROM movimientos_inventario")).isZero();
+    }
+
+    @Test
+    void revierteElAltaSiFallaElMovimientoInicial_RN20_RNF08() throws Exception {
+        var admin = iniciarSesion("admin", Rol.ADMIN);
+        long categoriaId = crearCategoria();
+        jdbc.sql("""
+                ALTER TABLE movimientos_inventario ADD CONSTRAINT prueba_rechazo_stock_inicial
+                CHECK (tipo <> 'STOCK_INICIAL')
+                """).update();
+        try {
+            darDeAlta(admin, categoriaId, "2000000000008", "UNIDAD", 4).andExpect(status().isInternalServerError());
+            assertThat(entero("SELECT count(*) FROM productos")).isZero();
+            assertThat(entero("SELECT count(*) FROM movimientos_inventario")).isZero();
+            assertThat(entero("SELECT count(*) FROM auditoria WHERE accion = 'CREAR_PRODUCTO'")).isZero();
+        } finally {
+            jdbc.sql("ALTER TABLE movimientos_inventario DROP CONSTRAINT prueba_rechazo_stock_inicial").update();
+        }
+    }
+
+    @Test
+    void comprasSimultaneasCalculanElCostoConElSaldoVigente_RN20_RN23() throws Exception {
+        var admin = iniciarSesion("admin", Rol.ADMIN);
+        long cuadernoId = crearProducto(10);
+        long lapizId = jdbc.sql("""
+                INSERT INTO productos (codigo_barras, nombre, categoria_id, unidad, tarifa_iva, precio_venta, stock, costo)
+                SELECT '2000000000015', 'Lápiz', categoria_id, unidad, tarifa_iva, precio_venta, stock, costo
+                FROM productos WHERE id = ? RETURNING id
+                """).param(cuadernoId).query(Long.class).single();
+        long proveedorId = crearProveedorCompra();
+
+        // Las facturas traen los mismos productos en distinto orden y compiten por la primera fila.
+        try (var ejecutor = Executors.newFixedThreadPool(2);
+             var bloqueo = bloquearFila("SELECT id FROM productos WHERE id = ? FOR UPDATE", cuadernoId)) {
+            var primera = ejecutor.submit(() -> registrarCompra(admin, proveedorId, "F-001",
+                    lineaCompra(cuadernoId, 10, 1000), lineaCompra(lapizId, 10, 2000)));
+            esperarBloqueos(1, null);
+            var segunda = ejecutor.submit(() -> registrarCompra(admin, proveedorId, "F-002",
+                    lineaCompra(lapizId, 10, 1000), lineaCompra(cuadernoId, 10, 2000)));
+            esperarBloqueos(2, null);
+            bloqueo.rollback();
+
+            primera.get(20, TimeUnit.SECONDS).andExpect(status().isOk());
+            segunda.get(20, TimeUnit.SECONDS).andExpect(status().isOk());
+        }
+
+        // (10 × 600 + 10 × 1000 + 10 × 2000) / 30 = 1200 en ambos órdenes.
+        assertThat(stock(cuadernoId)).isEqualTo(30);
+        assertThat(stock(lapizId)).isEqualTo(30);
+        assertThat(jdbc.sql("SELECT costo FROM productos ORDER BY id").query(Integer.class).list())
+                .containsExactly(1200, 1200);
+        assertThat(entero("SELECT count(*) FROM compras")).isEqualTo(2);
+        assertThat(saldosDeCompras(cuadernoId)).containsExactly(20, 30);
+        assertThat(saldosDeCompras(lapizId)).containsExactly(20, 30);
+    }
+
+    @Test
+    void lineasRepetidasDeUnaCompraAcumulanStockYCosto_RN23() throws Exception {
+        var admin = iniciarSesion("admin", Rol.ADMIN);
+        long productoId = crearProducto(10);
+        long proveedorId = crearProveedorCompra();
+        registrarCompra(admin, proveedorId, "F-001", lineaCompra(productoId, 10, 1000),
+                lineaCompra(productoId, 10, 2000)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.detalle.length()").value(2));
+
+        assertThat(stock(productoId)).isEqualTo(30);
+        assertThat(entero("SELECT costo FROM productos")).isEqualTo(1200);
+        assertThat(saldosDeCompras(productoId)).containsExactly(20, 30);
     }
 
     @Test
@@ -231,6 +335,7 @@ class CajaVentasIT {
     @Test
     void openApiPublicaElCampoDeAutorizacionYMarcaLaClaveSoloEscritura_D6() throws Exception {
         api.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.paths['/api/producto'].post").exists())
                 .andExpect(jsonPath("$.components.schemas.VentaRequest.properties.autorizacionDescuento").exists())
                 .andExpect(jsonPath("$.components.schemas.VentaRequest.properties.descuentoAutorizadoPor")
                         .doesNotHaveJsonPath())
@@ -538,6 +643,44 @@ class CajaVentasIT {
                 INSERT INTO productos (codigo_barras, nombre, categoria_id, unidad, tarifa_iva, precio_venta, stock, costo)
                 SELECT '2000000000008', 'Cuaderno', id, 'UNIDAD', '19', 1000, ?, 600 FROM categoria RETURNING id
                 """).param(stock).query(Long.class).single();
+    }
+
+    private long crearCategoria() {
+        return jdbc.sql("INSERT INTO categorias (nombre) VALUES ('Papelería') RETURNING id").query(Long.class).single();
+    }
+
+    private long crearProveedorCompra() {
+        return jdbc.sql("INSERT INTO proveedores (razon_social, nit) VALUES ('Proveedor', '123') RETURNING id")
+                .query(Long.class).single();
+    }
+
+    private ResultActions darDeAlta(MockHttpSession sesion, long categoriaId, String codigo, String unidad,
+                                    Integer stockInicial) throws Exception {
+        return api.perform(post("/api/producto").session(sesion).contentType(MediaType.APPLICATION_JSON).content("""
+                {"nombre":"Cuaderno","codigoBarras":"%s","categoriaId":%d,"unidad":"%s","tarifaIva":"19",
+                 "precioVenta":1000,"stockInicial":%s}
+                """.formatted(codigo, categoriaId, unidad, stockInicial)));
+    }
+
+    private ResultActions registrarCompra(MockHttpSession sesion, long proveedorId, String factura,
+                                           String... lineas) throws Exception {
+        return api.perform(post("/api/inventario/compras").session(sesion).contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                        {"proveedorId":%d,"numeroFactura":"%s","detalle":[%s]}
+                        """.formatted(proveedorId, factura, String.join(",", lineas))));
+    }
+
+    private static String lineaCompra(long productoId, int cantidad, int costoUnitario) {
+        return """
+                {"productoId":%d,"cantidad":%d,"costoUnitario":%d}
+                """.formatted(productoId, cantidad, costoUnitario);
+    }
+
+    private List<Integer> saldosDeCompras(long productoId) {
+        return jdbc.sql("""
+                SELECT stock_resultante FROM movimientos_inventario
+                WHERE tipo = 'ENTRADA_COMPRA' AND producto_id = ? ORDER BY id
+                """).param(productoId).query(Integer.class).list();
     }
 
     private int stock(long productoId) {

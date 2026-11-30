@@ -64,7 +64,7 @@ public class ProductoService {
         p.setTarifaIva(TarifaIva.desde(req.tarifaIva()));
         p.setPrecioVenta(req.precioVenta());
         p.setCosto(esAdmin && req.costo() != null ? req.costo() : BigDecimal.ZERO);
-        p.setStock(req.stockInicial() != null ? req.stockInicial() : 0);
+        p.setStock(0); // RN-20: inventario registra cualquier entrada inicial.
         p.setStockMinimo(req.stockMinimo());
         p.setActivo(true);
         Instant ahora = Instant.now();

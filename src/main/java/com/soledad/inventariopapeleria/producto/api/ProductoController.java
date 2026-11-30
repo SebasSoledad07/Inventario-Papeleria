@@ -11,7 +11,6 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -26,12 +25,6 @@ public class ProductoController {
 
     public ProductoController(ProductoService servicio) {
         this.servicio = servicio;
-    }
-
-    @PostMapping
-    public ProductoDto crear(@Valid @RequestBody ProductoRequest req, @AuthenticationPrincipal UsuarioDatos actor) {
-        boolean esAdmin = actor.getRol() == Rol.ADMIN;
-        return servicio.crear(req, actor.getId(), esAdmin).visiblePara(esAdmin);
     }
 
     @GetMapping("/codigo/{codigo}")

@@ -52,6 +52,7 @@ class ProductoServiceTest {
                 Unidad.UNIDAD.name(), TarifaIva.IVA_19.valor(),
                 new BigDecimal("1000"), new BigDecimal("700"), 10, 5);
         var dto = servicio.crear(req, 1L, true);
+        assertThat(dto.stock()).isZero(); // RN-20: inventario aplica el saldo inicial.
         assertThat(dto.codigoBarras()).isNotNull();
         assertThat(dto.codigoBarras().length()).isEqualTo(13);
         assertThat(dto.codigoBarras()).startsWith("2");

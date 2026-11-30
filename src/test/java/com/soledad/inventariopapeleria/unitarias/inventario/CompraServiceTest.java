@@ -3,11 +3,9 @@ package com.soledad.inventariopapeleria.unitarias.inventario;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -27,7 +25,6 @@ import com.soledad.inventariopapeleria.inventario.repositorio.MovimientoInventar
 import com.soledad.inventariopapeleria.inventario.repositorio.StockRepository;
 import com.soledad.inventariopapeleria.inventario.servicio.CompraService;
 import com.soledad.inventariopapeleria.producto.dominio.Producto;
-import com.soledad.inventariopapeleria.producto.repositorio.ProductoRepository;
 import com.soledad.inventariopapeleria.proveedor.dominio.Proveedor;
 import com.soledad.inventariopapeleria.proveedor.repositorio.ProveedorRepository;
 import java.math.BigDecimal;
@@ -49,7 +46,6 @@ class CompraServiceTest {
 
     @Mock private CompraRepository compraRepository;
     @Mock private DetalleCompraRepository detalleRepository;
-    @Mock private ProductoRepository productoRepository;
     @Mock private ProveedorRepository proveedorRepository;
     @Mock private StockRepository stockRepository;
     @Mock private MovimientoInventarioRepository movimientoRepository;
@@ -61,28 +57,23 @@ class CompraServiceTest {
     void registraCompraActualizaCostoPromedioYGeneraMovimiento() {
         Proveedor proveedor = new Proveedor();
         proveedor.setRazonSocial("Distribuidora escolar");
-        Compra compra = new Compra();
-        compra.setProveedor(proveedor);
-
-        Producto inicial = producto(1L, 10, new BigDecimal("1000"));
-        Producto actualizado = producto(1L, 15, new BigDecimal("1067"));
+        Producto producto = spy(new Producto());
+        when(producto.getId()).thenReturn(1L);
+        producto.setStock(10);
+        producto.setCosto(new BigDecimal("1000"));
 
         // stock 10 a costo 1000; entran 5 a 1200 -> (10*1000 + 5*1200)/15 = 1066.66 -> 1067 (RN-23)
         when(proveedorRepository.findById(1L)).thenReturn(Optional.of(proveedor));
         when(compraRepository.existsByProveedorIdAndNumeroFactura(any(), anyString())).thenReturn(false);
-        when(productoRepository.findById(1L)).thenReturn(Optional.of(inicial), Optional.of(actualizado));
+        when(stockRepository.bloquearPorIds(List.of(1L))).thenReturn(List.of(producto));
         when(compraRepository.save(any(Compra.class))).thenAnswer(inv -> inv.getArgument(0));
-        when(compraRepository.findById(any())).thenReturn(Optional.of(compra));
         when(detalleRepository.save(any(DetalleCompra.class))).thenAnswer(inv -> inv.getArgument(0));
 
         CompraDto dto = servicio.registrar(new CompraRequest(1L, "F-001", null,
                 List.of(new DetalleCompraRequest(1L, 5, new BigDecimal("1200")))), 42L);
 
-        verify(stockRepository).incrementarStock(1L, 5);
-
-        ArgumentCaptor<Producto> productoCaptor = ArgumentCaptor.forClass(Producto.class);
-        verify(productoRepository).save(productoCaptor.capture());
-        assertThat(productoCaptor.getValue().getCosto()).isEqualByComparingTo("1067");
+        assertThat(producto.getStock()).isEqualTo(15);
+        assertThat(producto.getCosto()).isEqualByComparingTo("1067");
 
         ArgumentCaptor<MovimientoInventario> movCaptor = ArgumentCaptor.forClass(MovimientoInventario.class);
         verify(movimientoRepository).save(movCaptor.capture());
@@ -106,7 +97,7 @@ class CompraServiceTest {
                 .isInstanceOf(ErrorNegocio.class)
                 .hasMessageContaining("Ya existe");
         verify(compraRepository, never()).save(any());
-        verify(stockRepository, never()).incrementarStock(anyLong(), anyInt());
+        verify(stockRepository, never()).bloquearPorIds(any());
     }
 
     @Test
@@ -115,7 +106,7 @@ class CompraServiceTest {
         proveedor.setRazonSocial("Distribuidora escolar");
         when(proveedorRepository.findById(1L)).thenReturn(Optional.of(proveedor));
         when(compraRepository.existsByProveedorIdAndNumeroFactura(any(), anyString())).thenReturn(false);
-        when(productoRepository.findById(99L)).thenReturn(Optional.empty());
+        when(stockRepository.bloquearPorIds(List.of(99L))).thenReturn(List.of());
 
         assertThatThrownBy(() -> servicio.registrar(
                 new CompraRequest(1L, "F-002", null,
@@ -123,7 +114,7 @@ class CompraServiceTest {
                 .isInstanceOf(RecursoNoEncontrado.class)
                 .hasMessageContaining("No existe el producto");
         verify(compraRepository, never()).save(any());
-        verify(stockRepository, never()).incrementarStock(anyLong(), anyInt());
+        verify(movimientoRepository, never()).save(any());
     }
 
     @Test
@@ -139,16 +130,4 @@ class CompraServiceTest {
                 List.of(new DetalleCompraRequest(1L, 1, new BigDecimal("1000"))));
     }
 
-    private static Producto producto(Long id, Integer stock) {
-        Producto p = mock(Producto.class);
-        when(p.getId()).thenReturn(id);
-        when(p.getStock()).thenReturn(stock);
-        return p;
-    }
-
-    private static Producto producto(Long id, Integer stock, BigDecimal costo) {
-        Producto p = producto(id, stock);
-        when(p.getCosto()).thenReturn(costo);
-        return p;
-    }
 }

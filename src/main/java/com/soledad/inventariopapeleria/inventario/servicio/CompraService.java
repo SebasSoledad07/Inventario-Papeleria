@@ -15,13 +15,13 @@ import com.soledad.inventariopapeleria.inventario.repositorio.DetalleCompraRepos
 import com.soledad.inventariopapeleria.inventario.repositorio.MovimientoInventarioRepository;
 import com.soledad.inventariopapeleria.inventario.repositorio.StockRepository;
 import com.soledad.inventariopapeleria.producto.dominio.Producto;
-import com.soledad.inventariopapeleria.producto.repositorio.ProductoRepository;
 import com.soledad.inventariopapeleria.proveedor.dominio.Proveedor;
 import com.soledad.inventariopapeleria.proveedor.repositorio.ProveedorRepository;
-import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -36,7 +36,6 @@ public class CompraService {
 
     private final CompraRepository compraRepository;
     private final DetalleCompraRepository detalleRepository;
-    private final ProductoRepository productoRepository;
     private final ProveedorRepository proveedorRepository;
     private final StockRepository stockRepository;
     private final MovimientoInventarioRepository movimientoRepository;
@@ -44,14 +43,12 @@ public class CompraService {
 
     public CompraService(CompraRepository compraRepository,
                          DetalleCompraRepository detalleRepository,
-                         ProductoRepository productoRepository,
                          ProveedorRepository proveedorRepository,
                          StockRepository stockRepository,
                          MovimientoInventarioRepository movimientoRepository,
                          AuditoriaService auditoria) {
         this.compraRepository = compraRepository;
         this.detalleRepository = detalleRepository;
-        this.productoRepository = productoRepository;
         this.proveedorRepository = proveedorRepository;
         this.stockRepository = stockRepository;
         this.movimientoRepository = movimientoRepository;
@@ -75,7 +72,17 @@ public class CompraService {
         if (compraRepository.existsByProveedorIdAndNumeroFactura(proveedor.getId(), factura)) {
             throw new ErrorNegocio("Ya existe una compra del proveedor con la factura '" + factura + "'.");
         }
-        List<LineaPreparada> lineas = request.detalle().stream().map(this::prepararLinea).toList();
+        List<DetalleCompraRequest> lineas = request.detalle();
+        lineas.forEach(this::validarLinea);
+        List<Long> ids = lineas.stream().map(DetalleCompraRequest::productoId).distinct().sorted().toList();
+        // RN-23: toma todos los bloqueos antes de calcular. El orden es común a las compras.
+        Map<Long, Producto> productos = stockRepository.bloquearPorIds(ids).stream()
+                .collect(Collectors.toMap(Producto::getId, producto -> producto));
+        for (Long id : ids) {
+            if (!productos.containsKey(id)) {
+                throw new RecursoNoEncontrado("No existe el producto con id " + id + ".");
+            }
+        }
 
         Compra compra = new Compra();
         compra.setProveedor(proveedor);
@@ -86,8 +93,8 @@ public class CompraService {
         Compra guardada = compraRepository.save(compra);
 
         List<DetalleCompra> detalles = new ArrayList<>(lineas.size());
-        for (LineaPreparada linea : lineas) {
-            detalles.add(aplicarEntrada(guardada.getId(), factura, linea, usuarioId));
+        for (DetalleCompraRequest linea : lineas) {
+            detalles.add(aplicarEntrada(guardada, linea, productos.get(linea.productoId()), usuarioId));
         }
         auditoria.registrar(usuarioId, "REGISTRAR_COMPRA",
                 "Factura " + factura + ", proveedor " + proveedor.getId() + ", lineas " + detalles.size());
@@ -101,55 +108,42 @@ public class CompraService {
         return CompraDto.desde(compra, detalleRepository.findByCompraId(compraId));
     }
 
-    private LineaPreparada prepararLinea(DetalleCompraRequest detalle) {
+    private void validarLinea(DetalleCompraRequest detalle) {
         if (detalle.cantidad() <= 0) {
             throw new ErrorNegocio("La cantidad debe ser mayor a cero.");
         }
         if (detalle.costoUnitario() == null || detalle.costoUnitario().signum() < 0) {
             throw new ErrorNegocio("El costo unitario no puede ser negativo.");
         }
-        Producto producto = productoRepository.findById(detalle.productoId())
-                .orElseThrow(() -> new RecursoNoEncontrado(
-                        "No existe el producto con id " + detalle.productoId() + "."));
-        return new LineaPreparada(producto, detalle.cantidad(), detalle.costoUnitario());
     }
 
     /**
      * RN-20 y RN-23: incrementa el stock, recalcula el costo promedio
      * ponderado con el stock y costo anteriores y registra el movimiento.
      */
-    private DetalleCompra aplicarEntrada(Long compraId, String factura, LineaPreparada linea, Long usuarioId) {
-        BigDecimal nuevoCosto = CalculadoraCostoPromedio.calcular(
-                linea.producto().getStock(), linea.producto().getCosto(), linea.cantidad(), linea.costoUnitario());
-
-        stockRepository.incrementarStock(linea.producto().getId(), linea.cantidad());
-
-        Producto producto = productoRepository.findById(linea.producto().getId())
-                .orElseThrow(() -> new RecursoNoEncontrado(
-                        "No existe el producto con id " + linea.producto().getId() + "."));
-        producto.setCosto(nuevoCosto);
+    private DetalleCompra aplicarEntrada(Compra compra, DetalleCompraRequest linea, Producto producto, Long usuarioId) {
+        int stockAnterior = producto.getStock();
+        producto.setStock(Math.addExact(stockAnterior, linea.cantidad()));
+        producto.setCosto(CalculadoraCostoPromedio.calcular(
+                stockAnterior, producto.getCosto(), linea.cantidad(), linea.costoUnitario()));
         producto.setActualizadoEn(Instant.now());
-        productoRepository.save(producto);
 
         MovimientoInventario movimiento = new MovimientoInventario();
         movimiento.setProducto(producto);
         movimiento.setTipo(TipoMovimiento.ENTRADA_COMPRA);
         movimiento.setCantidad(linea.cantidad());
         movimiento.setStockResultante(producto.getStock());
-        movimiento.setReferencia("Compra factura " + factura);
+        movimiento.setReferencia("Compra factura " + compra.getNumeroFactura());
         movimiento.setUsuarioId(usuarioId);
         movimiento.setFecha(Instant.now());
         movimientoRepository.save(movimiento);
 
         DetalleCompra detalle = new DetalleCompra();
-        detalle.setCompra(compraRepository.findById(compraId)
-                .orElseThrow(() -> new RecursoNoEncontrado("No existe la compra con id " + compraId + ".")));
+        detalle.setCompra(compra);
         detalle.setProducto(producto);
         detalle.setCantidad(linea.cantidad());
         detalle.setCostoUnitario(linea.costoUnitario());
         return detalleRepository.save(detalle);
     }
 
-    private record LineaPreparada(Producto producto, int cantidad, BigDecimal costoUnitario) {
-    }
 }

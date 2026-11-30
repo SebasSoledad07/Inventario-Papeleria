@@ -20,7 +20,7 @@ API REST para inventario y ventas de papelería en Colombia (COP). Backend monol
 
 1. **Transversal:** ampliar las pruebas con tablas de casos para IVA (RN-11), costo promedio (RN-23), consecutivo (RN-31) y descuentos (D-1).
 2. **Decisiones pendientes:** D-1, D-2, D-4 (implementación provisional en `AdminInicialRunner`), D-5, D-6. D-3 resuelta → RN-46. (D-1, D-2, D-5 se implementaron siguiendo la propuesta; marcar `// PENDIENTE-DECISION-n` hasta confirmación.)
-3. **Desviación a resolver:** `ProductoService.crear` asigna `stockInicial` directamente (escribe stock desde `producto`); decidir si debe pasar por `InventarioService` (RN-20).
+3. **Alta con stock (RN-20):** `InventarioService.darDeAltaProducto` crea el catálogo e incorpora el stock inicial y su movimiento en la misma transacción.
 4. **Fase 6 (futura):** facturación electrónica DIAN (fuera de v1).
 
 ## Comandos (Windows, usa el wrapper)
@@ -52,7 +52,7 @@ API REST para inventario y ventas de papelería en Colombia (COP). Backend monol
 Modular por funcionalidad bajo el paquete base; capas `api (Controller+DTO) → servicio (@Transactional) → dominio → repositorio`.
 
 - Sin ciclos: `venta → inventario → producto`. `producto` NUNCA usa `inventario`/`venta`; `reporte` solo lee por SQL (`JdbcClient`, sin JPA).
-- `productos.stock` solo lo modifica `inventario` (RN-20): `InventarioService` + `StockRepository` con `UPDATE ... WHERE stock >= :cantidad` (RN-19).
+- `productos.stock` solo lo modifica `inventario` (RN-20). `StockRepository` usa `UPDATE ... WHERE stock >= :cantidad` para descuentos (RN-19) y bloquea los productos por id antes del cálculo de costo promedio en compras (RN-23).
 - Reglas de negocio SOLO en servicios y clases puras; controladores no calculan, repositorios no deciden.
 - Dependencias verificadas con ArchUnit en `test/.../arquitectura/` (3 reglas). Saltársela falla el build.
 

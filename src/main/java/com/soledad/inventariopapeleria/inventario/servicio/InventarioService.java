@@ -8,8 +8,12 @@ import com.soledad.inventariopapeleria.inventario.dominio.MovimientoInventario;
 import com.soledad.inventariopapeleria.inventario.dominio.TipoMovimiento;
 import com.soledad.inventariopapeleria.inventario.repositorio.MovimientoInventarioRepository;
 import com.soledad.inventariopapeleria.inventario.repositorio.StockRepository;
+import com.soledad.inventariopapeleria.producto.api.ProductoDto;
+import com.soledad.inventariopapeleria.producto.api.ProductoRequest;
 import com.soledad.inventariopapeleria.producto.dominio.Producto;
+import com.soledad.inventariopapeleria.producto.dominio.Unidad;
 import com.soledad.inventariopapeleria.producto.repositorio.ProductoRepository;
+import com.soledad.inventariopapeleria.producto.servicio.ProductoService;
 import com.soledad.inventariopapeleria.usuario.dominio.Usuario;
 import com.soledad.inventariopapeleria.usuario.repositorio.UsuarioRepository;
 import java.time.Instant;
@@ -32,17 +36,41 @@ public class InventarioService {
     private final MovimientoInventarioRepository movimientoRepository;
     private final UsuarioRepository usuarioRepository;
     private final AuditoriaService auditoria;
+    private final ProductoService catalogo;
 
     public InventarioService(StockRepository stockRepository,
                              ProductoRepository productoRepository,
                              MovimientoInventarioRepository movimientoRepository,
                              UsuarioRepository usuarioRepository,
-                             AuditoriaService auditoria) {
+                             AuditoriaService auditoria,
+                             ProductoService catalogo) {
         this.stockRepository = stockRepository;
         this.productoRepository = productoRepository;
         this.movimientoRepository = movimientoRepository;
         this.usuarioRepository = usuarioRepository;
         this.auditoria = auditoria;
+        this.catalogo = catalogo;
+    }
+
+    /** Da de alta el producto y registra sus existencias iniciales en la misma transacción (RN-20, RN-21). */
+    @Transactional
+    public ProductoDto darDeAltaProducto(ProductoRequest solicitud, Long usuarioId, boolean esAdmin) {
+        int inicial = solicitud.stockInicial() == null ? 0 : solicitud.stockInicial();
+        if (inicial < 0) {
+            throw new ErrorNegocio("El stock inicial no puede ser negativo.");
+        }
+        ProductoDto creado = catalogo.crear(solicitud, usuarioId, esAdmin);
+        if (inicial == 0) {
+            return creado;
+        }
+        Producto producto = productoRepository.findById(creado.id()).orElseThrow();
+        if (producto.getUnidad() == Unidad.SERVICIO) {
+            throw new ErrorNegocio("Los servicios no manejan stock."); // RN-24
+        }
+        producto.setStock(inicial);
+        registrarMovimiento(producto, TipoMovimiento.STOCK_INICIAL, inicial,
+                "Alta de producto " + producto.getCodigoBarras(), null, usuarioId);
+        return ProductoDto.desde(producto);
     }
 
     @Transactional
