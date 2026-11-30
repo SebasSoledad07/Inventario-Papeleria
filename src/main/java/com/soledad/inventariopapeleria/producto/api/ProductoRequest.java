@@ -14,8 +14,8 @@ public record ProductoRequest(
         Long proveedorId,
         @NotBlank String unidad,
         @NotBlank String tarifaIva,
-        @NotNull @DecimalMin(value = "0.0", inclusive = false) BigDecimal precioVenta,
-        @NotNull @DecimalMin(value = "0.0", inclusive = true) BigDecimal costo,
+        @DecimalMin(value = "0.0", inclusive = false) BigDecimal precioVenta,
+        @DecimalMin(value = "0.0", inclusive = true) BigDecimal costo,
         Integer stockInicial,
         Integer stockMinimo) {
 }

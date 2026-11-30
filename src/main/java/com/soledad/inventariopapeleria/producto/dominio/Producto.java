@@ -12,11 +12,13 @@ import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 import java.math.BigDecimal;
 import java.time.Instant;
+import org.hibernate.annotations.DynamicUpdate;
 
 /**
  * Producto. El stock solo lo modifica el modulo inventario (RN-20).
  */
 @Entity
+@DynamicUpdate // RN-44: editar datos de catálogo no sobrescribe un precio que cambió en otra transacción.
 @Table(name = "productos")
 public class Producto {
 

@@ -1,12 +1,13 @@
 package com.soledad.inventariopapeleria.producto.api;
 
 import com.soledad.inventariopapeleria.producto.servicio.ProductoService;
+import com.soledad.inventariopapeleria.usuario.dominio.Rol;
 import com.soledad.inventariopapeleria.usuario.seguridad.UsuarioDatos;
 import jakarta.validation.Valid;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
-import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -28,51 +29,52 @@ public class ProductoController {
     }
 
     @PostMapping
-    public ProductoDto crear(@Valid @RequestBody ProductoRequest req) {
-        return servicio.crear(req, actor());
+    public ProductoDto crear(@Valid @RequestBody ProductoRequest req, @AuthenticationPrincipal UsuarioDatos actor) {
+        boolean esAdmin = actor.getRol() == Rol.ADMIN;
+        return servicio.crear(req, actor.getId(), esAdmin).visiblePara(esAdmin);
     }
 
     @GetMapping("/codigo/{codigo}")
-    public ProductoDto porCodigo(@PathVariable String codigo) {
-        return servicio.buscarPorCodigo(codigo);
+    public ProductoDto porCodigo(@PathVariable String codigo, @AuthenticationPrincipal UsuarioDatos actor) {
+        return servicio.buscarPorCodigo(codigo).visiblePara(actor.getRol() == Rol.ADMIN);
     }
 
     @GetMapping("/buscar")
-    public List<ProductoDto> buscar(@RequestParam String q) {
-        return servicio.buscarPorNombre(q);
+    public List<ProductoDto> buscar(@RequestParam String q, @AuthenticationPrincipal UsuarioDatos actor) {
+        return visiblesPara(servicio.buscarPorNombre(q), actor);
     }
 
     @GetMapping
-    public List<ProductoDto> listarActivos() {
-        return servicio.listarActivos();
+    public List<ProductoDto> listarActivos(@AuthenticationPrincipal UsuarioDatos actor) {
+        return visiblesPara(servicio.listarActivos(), actor);
     }
 
     @PutMapping("/{id}/precio")
-    public ProductoDto actualizarPrecio(@PathVariable Long id, @RequestBody Map<String, BigDecimal> body) {
+    public ProductoDto actualizarPrecio(@PathVariable Long id, @RequestBody Map<String, BigDecimal> body,
+                                        @AuthenticationPrincipal UsuarioDatos actor) {
         BigDecimal nuevo = body.get("precioVenta");
-        return servicio.actualizarPrecio(id, nuevo, actor());
+        return servicio.actualizarPrecio(id, nuevo, actor.getId());
     }
 
     @PutMapping("/{id}")
-    public ProductoDto actualizar(@PathVariable Long id, @Valid @RequestBody ProductoRequest req) {
-        return servicio.actualizar(id, req, actor());
+    public ProductoDto actualizar(@PathVariable Long id, @Valid @RequestBody ProductoRequest req,
+                                  @AuthenticationPrincipal UsuarioDatos actor) {
+        boolean esAdmin = actor.getRol() == Rol.ADMIN;
+        return servicio.actualizar(id, req, actor.getId(), esAdmin).visiblePara(esAdmin);
     }
 
     @DeleteMapping("/{id}")
-    public ProductoDto inactivar(@PathVariable Long id) {
-        return servicio.inactivar(id, actor());
+    public ProductoDto inactivar(@PathVariable Long id, @AuthenticationPrincipal UsuarioDatos actor) {
+        return servicio.inactivar(id, actor.getId()).visiblePara(actor.getRol() == Rol.ADMIN);
     }
 
     @PutMapping("/{id}/activar")
-    public ProductoDto activar(@PathVariable Long id) {
-        return servicio.activar(id, actor());
+    public ProductoDto activar(@PathVariable Long id, @AuthenticationPrincipal UsuarioDatos actor) {
+        return servicio.activar(id, actor.getId()).visiblePara(actor.getRol() == Rol.ADMIN);
     }
 
-    private Long actor() {
-        var auth = SecurityContextHolder.getContext().getAuthentication();
-        if (auth != null && auth.getPrincipal() instanceof UsuarioDatos d) {
-            return d.getId();
-        }
-        return null;
+    private List<ProductoDto> visiblesPara(List<ProductoDto> productos, UsuarioDatos actor) {
+        boolean esAdmin = actor.getRol() == Rol.ADMIN;
+        return productos.stream().map(producto -> producto.visiblePara(esAdmin)).toList();
     }
 }

@@ -18,6 +18,7 @@ import com.soledad.inventariopapeleria.proveedor.repositorio.ProveedorRepository
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -43,7 +44,8 @@ public class ProductoService {
     }
 
     @Transactional
-    public ProductoDto crear(ProductoRequest req, Long actorId) {
+    public ProductoDto crear(ProductoRequest req, Long actorId, boolean esAdmin) {
+        validarPrecio(req.precioVenta());
         String codigo = resolverCodigo(req.codigoBarras());
         if (productoRepository.existsByCodigoBarras(codigo)) {
             throw new ErrorNegocio("Ya existe un producto con el codigo de barras '" + codigo + "'.");
@@ -61,7 +63,7 @@ public class ProductoService {
         p.setUnidad(Unidad.valueOf(req.unidad().trim().toUpperCase()));
         p.setTarifaIva(TarifaIva.desde(req.tarifaIva()));
         p.setPrecioVenta(req.precioVenta());
-        p.setCosto(req.costo());
+        p.setCosto(esAdmin && req.costo() != null ? req.costo() : BigDecimal.ZERO);
         p.setStock(req.stockInicial() != null ? req.stockInicial() : 0);
         p.setStockMinimo(req.stockMinimo());
         p.setActivo(true);
@@ -96,8 +98,12 @@ public class ProductoService {
      * (RN-20).
      */
     @Transactional
-    public ProductoDto actualizar(Long id, ProductoRequest req, Long actorId) {
+    public ProductoDto actualizar(Long id, ProductoRequest req, Long actorId, boolean esAdmin) {
         Producto p = buscar(id);
+        // RN-44: en una edición general, un precio enviado por bodega debe coincidir con el vigente.
+        if (!esAdmin && req.precioVenta() != null && req.precioVenta().compareTo(p.getPrecioVenta()) != 0) {
+            throw new AccessDeniedException("Solo un administrador puede cambiar el precio.");
+        }
         p.setCodigoBarras(resolverCodigoEdicion(req.codigoBarras(), p));
         p.setNombre(req.nombre().trim());
         p.setMarca(req.marca() != null ? req.marca().trim() : null);
@@ -110,8 +116,12 @@ public class ProductoService {
         }
         p.setUnidad(Unidad.valueOf(req.unidad().trim().toUpperCase()));
         p.setTarifaIva(TarifaIva.desde(req.tarifaIva()));
-        aplicarCambioPrecio(p, req.precioVenta(), actorId);
-        p.setCosto(req.costo());
+        if (esAdmin && req.precioVenta() != null) {
+            aplicarCambioPrecio(p, req.precioVenta(), actorId);
+        }
+        if (esAdmin && req.costo() != null) {
+            p.setCosto(req.costo());
+        }
         p.setStockMinimo(req.stockMinimo());
         p.setActualizadoEn(Instant.now());
         Producto guardado = productoRepository.save(p);
@@ -121,9 +131,16 @@ public class ProductoService {
 
     @Transactional
     public ProductoDto actualizarPrecio(Long id, BigDecimal nuevoPrecio, Long actorId) {
+        validarPrecio(nuevoPrecio);
         Producto p = buscar(id);
         aplicarCambioPrecio(p, nuevoPrecio, actorId);
         return ProductoDto.desde(p);
+    }
+
+    private void validarPrecio(BigDecimal precio) {
+        if (precio == null || precio.signum() <= 0) {
+            throw new ErrorNegocio("El precio de venta debe ser mayor a cero.");
+        }
     }
 
     /**

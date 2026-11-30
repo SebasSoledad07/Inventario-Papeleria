@@ -67,6 +67,7 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.PUT, "/api/categoria/**").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.DELETE, "/api/categoria/**").hasRole("ADMIN")
                         // Productos y proveedores: ADMIN y BODEGUERO crean, editan e inactivan
+                        .requestMatchers(HttpMethod.PUT, "/api/producto/*/precio").hasRole("ADMIN") // RN-44
                         .requestMatchers(HttpMethod.POST, "/api/producto/**", "/api/proveedor/**").hasAnyRole("ADMIN", "BODEGUERO")
                         .requestMatchers(HttpMethod.PUT, "/api/producto/**", "/api/proveedor/**").hasAnyRole("ADMIN", "BODEGUERO")
                         .requestMatchers(HttpMethod.DELETE, "/api/producto/**", "/api/proveedor/**").hasAnyRole("ADMIN", "BODEGUERO")
@@ -77,7 +78,8 @@ public class SecurityConfig {
                         // Clientes: ADMIN y CAJERO
                         .requestMatchers("/api/cliente/**").hasAnyRole("ADMIN", "CAJERO")
                         // Reportes de costos y utilidad solo ADMIN (RN-44)
-                        .requestMatchers("/api/reporte/utilidad-**", "/api/reporte/valor-inventario").hasRole("ADMIN")
+                        .requestMatchers("/api/reporte/utilidad-periodo", "/api/reporte/utilidad-categoria",
+                                "/api/reporte/utilidad-producto", "/api/reporte/valor-inventario").hasRole("ADMIN")
                         .anyRequest().authenticated())
                 .exceptionHandling(ex -> ex
                         .authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED))

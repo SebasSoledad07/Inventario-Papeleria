@@ -1,9 +1,10 @@
 package com.soledad.inventariopapeleria.inventario.api;
 
 import com.soledad.inventariopapeleria.inventario.servicio.CompraService;
+import com.soledad.inventariopapeleria.usuario.dominio.Rol;
 import com.soledad.inventariopapeleria.usuario.seguridad.UsuarioDatos;
 import jakarta.validation.Valid;
-import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -25,20 +26,12 @@ public class CompraController {
     }
 
     @PostMapping
-    public CompraDto registrar(@Valid @RequestBody CompraRequest request) {
-        return servicio.registrar(request, actor());
+    public CompraDto registrar(@Valid @RequestBody CompraRequest request, @AuthenticationPrincipal UsuarioDatos actor) {
+        return servicio.registrar(request, actor.getId()).visiblePara(actor.getRol() == Rol.ADMIN);
     }
 
     @GetMapping("/{id}")
-    public CompraDto consultar(@PathVariable Long id) {
-        return servicio.consultar(id);
-    }
-
-    private Long actor() {
-        var auth = SecurityContextHolder.getContext().getAuthentication();
-        if (auth != null && auth.getPrincipal() instanceof UsuarioDatos datos) {
-            return datos.getId();
-        }
-        return null;
+    public CompraDto consultar(@PathVariable Long id, @AuthenticationPrincipal UsuarioDatos actor) {
+        return servicio.consultar(id).visiblePara(actor.getRol() == Rol.ADMIN);
     }
 }

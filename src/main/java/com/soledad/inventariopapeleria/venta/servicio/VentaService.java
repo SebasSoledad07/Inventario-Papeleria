@@ -14,7 +14,9 @@ import com.soledad.inventariopapeleria.producto.repositorio.ProductoRepository;
 import com.soledad.inventariopapeleria.usuario.dominio.Rol;
 import com.soledad.inventariopapeleria.usuario.dominio.Usuario;
 import com.soledad.inventariopapeleria.usuario.repositorio.UsuarioRepository;
+import com.soledad.inventariopapeleria.usuario.seguridad.UsuarioDatos;
 import com.soledad.inventariopapeleria.venta.api.AnulacionRequest;
+import com.soledad.inventariopapeleria.venta.api.AutorizacionDescuentoRequest;
 import com.soledad.inventariopapeleria.venta.api.ItemVentaRequest;
 import com.soledad.inventariopapeleria.venta.api.PagoRequest;
 import com.soledad.inventariopapeleria.venta.api.VentaDto;
@@ -33,6 +35,9 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.AuthenticationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -50,6 +55,7 @@ public class VentaService {
     private final ConsecutivoService consecutivoService;
     private final ConfiguracionService configuracion;
     private final AuditoriaService auditoria;
+    private final AuthenticationManager autenticacion;
 
     public VentaService(VentaRepository ventaRepository,
                        DetalleVentaRepository detalleRepository,
@@ -61,7 +67,8 @@ public class VentaService {
                        InventarioService inventario,
                        ConsecutivoService consecutivoService,
                        ConfiguracionService configuracion,
-                       AuditoriaService auditoria) {
+                       AuditoriaService auditoria,
+                       AuthenticationManager autenticacion) {
         this.ventaRepository = ventaRepository;
         this.detalleRepository = detalleRepository;
         this.pagoRepository = pagoRepository;
@@ -73,6 +80,7 @@ public class VentaService {
         this.consecutivoService = consecutivoService;
         this.configuracion = configuracion;
         this.auditoria = auditoria;
+        this.autenticacion = autenticacion;
     }
 
     @Transactional
@@ -157,16 +165,8 @@ public class VentaService {
 
         BigDecimal limitePct = limiteDescuento();
         BigDecimal limiteValor = subtotal.multiply(limitePct).divide(BigDecimal.valueOf(100));
-        if (descuentoTotal.compareTo(limiteValor) > 0) {
-            if (request.descuentoAutorizadoPor() == null) {
-                throw new ErrorNegocio("El descuento supera el " + limitePct + "% y requiere autorizacion de un administrador.");
-            }
-            Usuario autorizador = usuarioRepository.findById(request.descuentoAutorizadoPor())
-                    .orElseThrow(() -> new RecursoNoEncontrado("No existe el usuario autorizador."));
-            if (autorizador.getRol() != Rol.ADMIN || !autorizador.isActivo()) {
-                throw new ErrorNegocio("El descuento debe ser autorizado por un administrador activo.");
-            }
-        }
+        Long descuentoAutorizadoPor = descuentoTotal.compareTo(limiteValor) > 0
+                ? autorizarDescuento(request.autorizacionDescuento(), limitePct) : null;
 
         BigDecimal[] shares = prorratear(descuentoGlobal, lineas, subtotal);
 
@@ -240,7 +240,7 @@ public class VentaService {
         venta.setIvaTotal(ivaTotal);
         venta.setTotal(total);
         venta.setCambio(cambio);
-        venta.setDescuentoAutorizadoPor(request.descuentoAutorizadoPor());
+        venta.setDescuentoAutorizadoPor(descuentoAutorizadoPor);
         Venta guardada = ventaRepository.save(venta);
 
         for (DetalleVenta d : detalles) {
@@ -266,6 +266,26 @@ public class VentaService {
         auditoria.registrar(actorId, "CONFIRMAR_VENTA", "Venta #" + consecutivo + ", total " + total);
         return VentaDto.desde(guardada, detalleRepository.findByVentaId(guardada.getId()),
                 pagoRepository.findByVentaId(guardada.getId()));
+    }
+
+    // RN-33 y D-6: autentica al autorizador para este cobro sin cambiar la sesión del cajero.
+    private Long autorizarDescuento(AutorizacionDescuentoRequest solicitud, BigDecimal limitePct) {
+        if (solicitud == null) {
+            throw new ErrorNegocio("El descuento supera el " + limitePct + "% y requiere autorización de un administrador.",
+                    "AUTORIZACION_DESCUENTO_REQUERIDA");
+        }
+        try {
+            var comprobacion = autenticacion.authenticate(UsernamePasswordAuthenticationToken.unauthenticated(
+                    solicitud.usuario().trim(), solicitud.clave()));
+            if (comprobacion.getPrincipal() instanceof UsuarioDatos administrador
+                    && administrador.getRol() == Rol.ADMIN && administrador.isEnabled()) {
+                return administrador.getId();
+            }
+        } catch (AuthenticationException ex) {
+            // Una cuenta inexistente, inactiva o con clave incorrecta recibe el mismo error.
+        }
+        throw new ErrorNegocio("No se pudo validar la autorización del administrador.",
+                "AUTORIZACION_DESCUENTO_INVALIDA");
     }
 
     @Transactional

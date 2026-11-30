@@ -17,4 +17,10 @@ public record CompraDto(Long id, Long proveedorId, String proveedorRazonSocial, 
                 compra.getProveedor().getRazonSocial(), compra.getNumeroFactura(),
                 compra.getFecha(), compra.getObservacion(), lineas);
     }
+
+    /** Omite el costo unitario para los roles sin acceso (RN-44). */
+    public CompraDto visiblePara(boolean verCostos) {
+        return verCostos ? this : new CompraDto(id, proveedorId, proveedorRazonSocial, numeroFactura, fecha,
+                observacion, detalle.stream().map(DetalleCompraDto::sinCosto).toList());
+    }
 }

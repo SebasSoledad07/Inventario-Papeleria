@@ -51,7 +51,7 @@ class ProductoServiceTest {
         var req = new ProductoRequest(null, "Lapiz", "Faber", 1L, null,
                 Unidad.UNIDAD.name(), TarifaIva.IVA_19.valor(),
                 new BigDecimal("1000"), new BigDecimal("700"), 10, 5);
-        var dto = servicio.crear(req, 1L);
+        var dto = servicio.crear(req, 1L, true);
         assertThat(dto.codigoBarras()).isNotNull();
         assertThat(dto.codigoBarras().length()).isEqualTo(13);
         assertThat(dto.codigoBarras()).startsWith("2");
@@ -67,7 +67,7 @@ class ProductoServiceTest {
         var req = new ProductoRequest(null, "Lapiz HB", "Faber", 2L, null,
                 Unidad.UNIDAD.name(), TarifaIva.IVA_19.valor(),
                 new BigDecimal("1200"), new BigDecimal("700"), 999, 3);
-        var dto = servicio.actualizar(1L, req, 5L);
+        var dto = servicio.actualizar(1L, req, 5L, true);
 
         assertThat(dto.nombre()).isEqualTo("Lapiz HB");
         assertThat(dto.precioVenta()).isEqualByComparingTo("1200");
@@ -90,7 +90,7 @@ class ProductoServiceTest {
         var req = new ProductoRequest(null, "Lapiz", "Faber", 2L, null,
                 Unidad.UNIDAD.name(), TarifaIva.IVA_19.valor(),
                 new BigDecimal("1000"), new BigDecimal("700"), 0, 3);
-        servicio.actualizar(1L, req, 5L);
+        servicio.actualizar(1L, req, 5L, true);
 
         verify(historialRepository, never()).save(any());
     }
@@ -105,7 +105,7 @@ class ProductoServiceTest {
                 Unidad.UNIDAD.name(), TarifaIva.IVA_19.valor(),
                 new BigDecimal("1000"), new BigDecimal("700"), 0, 3);
 
-        assertThatThrownBy(() -> servicio.actualizar(1L, req, 5L))
+        assertThatThrownBy(() -> servicio.actualizar(1L, req, 5L, true))
                 .isInstanceOf(ErrorNegocio.class);
     }
 

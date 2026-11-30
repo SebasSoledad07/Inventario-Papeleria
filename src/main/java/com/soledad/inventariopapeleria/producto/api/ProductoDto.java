@@ -1,11 +1,13 @@
 package com.soledad.inventariopapeleria.producto.api;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.soledad.inventariopapeleria.producto.dominio.Producto;
 import java.math.BigDecimal;
 
 public record ProductoDto(Long id, String codigoBarras, String nombre, String marca,
                          Long categoriaId, String categoriaNombre, Long proveedorId, String proveedorNombre,
-                         String unidad, String tarifaIva, BigDecimal precioVenta, BigDecimal costo,
+                         String unidad, String tarifaIva, BigDecimal precioVenta,
+                         @JsonInclude(JsonInclude.Include.NON_NULL) BigDecimal costo,
                          Integer stock, Integer stockMinimo, boolean activo) {
     public static ProductoDto desde(Producto p) {
         return new ProductoDto(
@@ -24,5 +26,11 @@ public record ProductoDto(Long id, String codigoBarras, String nombre, String ma
                 p.getStock(),
                 p.getStockMinimo(),
                 p.isActivo());
+    }
+
+    /** Omite el costo para los roles sin acceso (RN-44). */
+    public ProductoDto visiblePara(boolean verCosto) {
+        return verCosto ? this : new ProductoDto(id, codigoBarras, nombre, marca, categoriaId, categoriaNombre,
+                proveedorId, proveedorNombre, unidad, tarifaIva, precioVenta, null, stock, stockMinimo, activo);
     }
 }

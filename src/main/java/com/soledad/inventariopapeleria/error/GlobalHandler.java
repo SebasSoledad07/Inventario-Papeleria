@@ -28,7 +28,8 @@ public class GlobalHandler {
 
     @ExceptionHandler(ErrorNegocio.class)
     public ResponseEntity<ErrorRespuesta> negocio(ErrorNegocio ex, HttpServletRequest req) {
-        return respuesta(HttpStatus.BAD_REQUEST, ex.getMessage(), req);
+        return ResponseEntity.badRequest()
+                .body(new ErrorRespuesta(java.time.Instant.now(), ex.getMessage(), req.getRequestURI(), ex.getCodigo()));
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)

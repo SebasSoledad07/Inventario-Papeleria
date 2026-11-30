@@ -6,12 +6,24 @@ package com.soledad.inventariopapeleria.error;
  */
 public class ErrorNegocio extends RuntimeException {
 
+    private final String codigo;
+
     public ErrorNegocio(String mensaje) {
         super(mensaje);
+        this.codigo = null;
     }
 
     public ErrorNegocio(String mensaje, Throwable causa) {
         super(mensaje, causa);
+        this.codigo = null;
     }
 
+    public ErrorNegocio(String mensaje, String codigo) {
+        super(mensaje);
+        this.codigo = codigo;
+    }
+
+    public String getCodigo() {
+        return codigo;
+    }
 }
