@@ -8,11 +8,15 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.soledad.inventariopapeleria.usuario.dominio.Rol;
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -42,6 +46,9 @@ class CajaVentasIT {
 
     @Autowired
     private JdbcClient jdbc;
+
+    @Autowired
+    private DataSource datos;
 
     @Autowired
     private PasswordEncoder codificador;
@@ -122,13 +129,116 @@ class CajaVentasIT {
         long producto = crearProducto(1);
         abrirCaja(cajero);
         long cajaId = jdbc.sql("SELECT id FROM cajas").query(Long.class).single();
-        api.perform(post("/api/caja/{id}/cerrar", cajaId).session(cajero)
-                        .contentType(MediaType.APPLICATION_JSON).content("{\"efectivoContado\":10000}"))
-                .andExpect(status().isOk());
+        cerrarCaja(cajero, cajaId, 10_000).andExpect(status().isOk());
 
         confirmar(cajero, venta(producto, 1, 1_000)).andExpect(status().isBadRequest());
         assertThat(stock(producto)).isEqualTo(1);
         assertThat(entero("SELECT count(*) FROM ventas")).isZero();
+    }
+
+    @Test
+    void cierreSimultaneoIncluyeElCobroQueEmpezoPrimero_RN41_RN42() throws Exception {
+        var cajero = iniciarSesion("caja", Rol.CAJERO);
+        abrirCaja(cajero);
+        long cajaId = jdbc.sql("SELECT id FROM cajas").query(Long.class).single();
+        long producto = crearProducto(1);
+
+        // Detiene el cobro después de que haya leído la caja abierta.
+        try (var ejecutor = Executors.newFixedThreadPool(2);
+             var bloqueo = bloquearFila("SELECT ultimo FROM consecutivos WHERE nombre = ? FOR UPDATE", "VENTA")) {
+            var cobro = ejecutor.submit(() -> confirmar(cajero, venta(producto, 1, 1_000)));
+            esperarBloqueos(1, null);
+            var cierre = ejecutor.submit(() -> cerrarCaja(cajero, cajaId, 11_000));
+            esperarBloqueos(2, cierre);
+            bloqueo.rollback();
+
+            cobro.get(20, TimeUnit.SECONDS).andExpect(status().isOk());
+            cierre.get(20, TimeUnit.SECONDS).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.estado").value("CERRADA"))
+                    .andExpect(jsonPath("$.diferencia").value(0));
+        }
+
+        assertThat(entero("SELECT diferencia FROM cajas")).isZero();
+        assertThat(entero("SELECT count(*) FROM ventas WHERE estado = 'CONFIRMADA'")).isEqualTo(1);
+        assertThat(stock(producto)).isZero();
+    }
+
+    @Test
+    void cobroSimultaneoSeRechazaSiElCierreEmpezoPrimero_RN41_RN42() throws Exception {
+        var cajero = iniciarSesion("caja", Rol.CAJERO);
+        abrirCaja(cajero);
+        long cajaId = jdbc.sql("SELECT id FROM cajas").query(Long.class).single();
+        long usuarioId = jdbc.sql("SELECT id FROM usuarios").query(Long.class).single();
+        long producto = crearProducto(1);
+
+        // Detiene el cierre al registrar la auditoría, antes de confirmar la transacción.
+        try (var ejecutor = Executors.newFixedThreadPool(2);
+             var bloqueo = bloquearFila("SELECT id FROM usuarios WHERE id = ? FOR UPDATE", usuarioId)) {
+            var cierre = ejecutor.submit(() -> cerrarCaja(cajero, cajaId, 10_000));
+            esperarBloqueos(1, null);
+            var cobro = ejecutor.submit(() -> confirmar(cajero, venta(cajaId, producto, 1, 1_000)));
+            esperarBloqueos(2, null);
+            bloqueo.rollback();
+
+            cierre.get(20, TimeUnit.SECONDS).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.diferencia").value(0));
+            cobro.get(20, TimeUnit.SECONDS).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.mensaje", containsString("caja esta cerrada")));
+        }
+
+        assertThat(stock(producto)).isEqualTo(1);
+        assertThat(entero("SELECT count(*) FROM ventas")).isZero();
+        assertThat(entero("SELECT count(*) FROM pagos_venta")).isZero();
+        assertThat(entero("SELECT ultimo FROM consecutivos WHERE nombre = 'VENTA'")).isZero();
+    }
+
+    @Test
+    void dobleAperturaDejaUnaSolaCajaAbierta_RN42() throws Exception {
+        var cajero = iniciarSesion("caja", Rol.CAJERO);
+        long usuarioId = jdbc.sql("SELECT id FROM usuarios").query(Long.class).single();
+
+        // Fuerza a ambas solicitudes a coincidir sobre la fila del cajero.
+        try (var ejecutor = Executors.newFixedThreadPool(2);
+             var bloqueo = bloquearFila("SELECT id FROM usuarios WHERE id = ? FOR UPDATE", usuarioId)) {
+            var primera = ejecutor.submit(() -> solicitarApertura(cajero));
+            var segunda = ejecutor.submit(() -> solicitarApertura(cajero));
+            esperarBloqueos(2, null);
+            bloqueo.rollback();
+
+            verificarUnaSolicitudRechazada(primera, segunda, "ya tiene una caja abierta");
+        }
+
+        assertThat(entero("SELECT count(*) FROM cajas WHERE estado = 'ABIERTA'")).isEqualTo(1);
+        assertThat(entero("SELECT count(*) FROM auditoria WHERE accion = 'ABRIR_CAJA'")).isEqualTo(1);
+    }
+
+    @Test
+    void dobleAnulacionDevuelveStockUnaSolaVez_RN38() throws Exception {
+        var cajero = iniciarSesion("caja", Rol.CAJERO);
+        var adminA = iniciarSesion("admin_a", Rol.ADMIN);
+        var adminB = iniciarSesion("admin_b", Rol.ADMIN);
+        abrirCaja(cajero);
+        long producto = crearProducto(1);
+        confirmar(cajero, venta(producto, 1, 1_000)).andExpect(status().isOk());
+        long ventaId = jdbc.sql("SELECT id FROM ventas").query(Long.class).single();
+
+        // La primera anulación queda en pausa antes de poder devolver el stock.
+        try (var ejecutor = Executors.newFixedThreadPool(2);
+             var bloqueo = bloquearFila("SELECT id FROM productos WHERE id = ? FOR UPDATE", producto)) {
+            var primera = ejecutor.submit(() -> anular(adminA, ventaId));
+            esperarBloqueos(1, null);
+            var segunda = ejecutor.submit(() -> anular(adminB, ventaId));
+            esperarBloqueos(2, null);
+            bloqueo.rollback();
+
+            verificarUnaSolicitudRechazada(primera, segunda, "ya esta anulada");
+        }
+
+        assertThat(stock(producto)).isEqualTo(1);
+        assertThat(entero("SELECT count(*) FROM ventas WHERE estado = 'ANULADA'")).isEqualTo(1);
+        assertThat(entero("SELECT count(*) FROM movimientos_inventario WHERE tipo = 'DEVOLUCION_VENTA'"))
+                .isEqualTo(1);
+        assertThat(entero("SELECT count(*) FROM auditoria WHERE accion = 'ANULAR_VENTA'")).isEqualTo(1);
     }
 
     @Test
@@ -171,9 +281,63 @@ class CajaVentasIT {
     }
 
     private void abrirCaja(MockHttpSession sesion) throws Exception {
-        api.perform(post("/api/caja/abrir").session(sesion)
-                        .contentType(MediaType.APPLICATION_JSON).content(APERTURA))
-                .andExpect(status().isOk());
+        solicitarApertura(sesion).andExpect(status().isOk());
+    }
+
+    private ResultActions solicitarApertura(MockHttpSession sesion) throws Exception {
+        return api.perform(post("/api/caja/abrir").session(sesion)
+                .contentType(MediaType.APPLICATION_JSON).content(APERTURA));
+    }
+
+    private ResultActions cerrarCaja(MockHttpSession sesion, long cajaId, int efectivoContado) throws Exception {
+        return api.perform(post("/api/caja/{id}/cerrar", cajaId).session(sesion)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"efectivoContado\":%d}".formatted(efectivoContado)));
+    }
+
+    private Connection bloquearFila(String consulta, Object valor) throws SQLException {
+        var conexion = datos.getConnection();
+        try {
+            conexion.setAutoCommit(false);
+            try (var sentencia = conexion.prepareStatement(consulta)) {
+                sentencia.setObject(1, valor);
+                try (var filas = sentencia.executeQuery()) {
+                    if (!filas.next()) {
+                        throw new SQLException("No se encontró la fila que coordina la prueba de concurrencia.");
+                    }
+                }
+            }
+            return conexion;
+        } catch (SQLException e) {
+            conexion.close();
+            throw e;
+        }
+    }
+
+    private void esperarBloqueos(int cantidad, Future<?> solicitudQuePuedeTerminar) throws InterruptedException {
+        long limite = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+        do {
+            if ((solicitudQuePuedeTerminar != null && solicitudQuePuedeTerminar.isDone())
+                    || entero("""
+                            SELECT count(*) FROM pg_stat_activity
+                            WHERE datname = current_database() AND wait_event_type = 'Lock'
+                            """) >= cantidad) {
+                return;
+            }
+            Thread.sleep(20);
+        } while (System.nanoTime() < limite);
+        throw new AssertionError("Se esperaban " + cantidad + " solicitudes bloqueadas en PostgreSQL.");
+    }
+
+    private void verificarUnaSolicitudRechazada(Future<ResultActions> primera, Future<ResultActions> segunda,
+                                               String motivo) throws Exception {
+        var respuestaA = primera.get(20, TimeUnit.SECONDS);
+        var respuestaB = segunda.get(20, TimeUnit.SECONDS);
+        int estadoA = respuestaA.andReturn().getResponse().getStatus();
+        int estadoB = respuestaB.andReturn().getResponse().getStatus();
+        assertThat(new int[] {estadoA, estadoB}).containsExactlyInAnyOrder(200, 400);
+        var rechazada = estadoA == 400 ? respuestaA : respuestaB;
+        rechazada.andExpect(jsonPath("$.mensaje", containsString(motivo)));
     }
 
     private ResultActions confirmar(MockHttpSession sesion, String solicitud) throws Exception {
@@ -210,8 +374,12 @@ class CajaVentasIT {
     }
 
     private static String venta(long productoId, int cantidad, int pago) {
+        return venta(null, productoId, cantidad, pago);
+    }
+
+    private static String venta(Long cajaId, long productoId, int cantidad, int pago) {
         return """
-                {"items":[{"productoId":%d,"cantidad":%d}],"pagos":[{"medio":"EFECTIVO","valor":%d}]}
-                """.formatted(productoId, cantidad, pago);
+                {"cajaId":%s,"items":[{"productoId":%d,"cantidad":%d}],"pagos":[{"medio":"EFECTIVO","valor":%d}]}
+                """.formatted(cajaId, productoId, cantidad, pago);
     }
 }

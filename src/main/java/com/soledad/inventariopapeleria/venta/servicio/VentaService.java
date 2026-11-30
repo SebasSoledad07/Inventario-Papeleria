@@ -86,9 +86,10 @@ public class VentaService {
         Usuario cajero = usuarioRepository.findById(actorId)
                 .orElseThrow(() -> new RecursoNoEncontrado("No existe el usuario con id " + actorId + "."));
 
+        // RN-42: tanto el cobro como el cierre bloquean la caja antes de comprobar su estado.
         Caja caja;
         if (request.cajaId() != null) {
-            caja = cajaRepository.findById(request.cajaId())
+            caja = cajaRepository.bloquearPorId(request.cajaId())
                     .orElseThrow(() -> new RecursoNoEncontrado("No existe la caja con id " + request.cajaId() + "."));
             if (!caja.getUsuario().getId().equals(actorId)) {
                 throw new ErrorNegocio("La caja no pertenece al cajero.");
@@ -97,7 +98,7 @@ public class VentaService {
                 throw new ErrorNegocio("La caja esta cerrada.");
             }
         } else {
-            caja = cajaRepository.findFirstByUsuarioIdAndEstadoOrderByAperturaDesc(actorId, "ABIERTA")
+            caja = cajaRepository.findFirstParaActualizarByUsuarioIdAndEstadoOrderByAperturaDesc(actorId, "ABIERTA")
                     .orElseThrow(() -> new ErrorNegocio("El cajero no tiene una caja abierta."));
         }
 
@@ -274,13 +275,16 @@ public class VentaService {
         if (actor.getRol() != Rol.ADMIN) {
             throw new ErrorNegocio("Solo un administrador puede anular ventas.");
         }
+        // RN-38: la caja se bloquea antes de leer el estado de la venta y devolver sus unidades.
+        Caja caja = cajaRepository.bloquearPorVentaId(ventaId)
+                .orElseThrow(() -> new RecursoNoEncontrado("No existe la venta con id " + ventaId + "."));
         Venta venta = ventaRepository.findById(ventaId)
                 .orElseThrow(() -> new RecursoNoEncontrado("No existe la venta con id " + ventaId + "."));
         if ("ANULADA".equals(venta.getEstado())) {
             throw new ErrorNegocio("La venta ya esta anulada.");
         }
         // PENDIENTE-DECISION-2: solo se anula si la caja esta abierta
-        if (!"ABIERTA".equals(venta.getCaja().getEstado())) {
+        if (!"ABIERTA".equals(caja.getEstado())) {
             throw new ErrorNegocio("No se puede anular una venta cuya caja ya esta cerrada.");
         }
         String motivo = request.motivo().trim();

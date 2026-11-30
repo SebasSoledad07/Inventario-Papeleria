@@ -42,12 +42,13 @@ public class CajaService {
         if (baseEfectivo == null || baseEfectivo.signum() < 0) {
             throw new ErrorNegocio("La base inicial en efectivo no puede ser negativa.");
         }
+        // RN-42: serializa aperturas del cajero incluso cuando todavía no hay una caja.
+        Usuario usuario = usuarioRepository.bloquearPorId(usuarioId)
+                .orElseThrow(() -> new RecursoNoEncontrado("No existe el usuario con id " + usuarioId + "."));
         cajaRepository.findFirstByUsuarioIdAndEstadoOrderByAperturaDesc(usuarioId, "ABIERTA")
                 .ifPresent(c -> {
                     throw new ErrorNegocio("El usuario ya tiene una caja abierta.");
                 });
-        Usuario usuario = usuarioRepository.findById(usuarioId)
-                .orElseThrow(() -> new RecursoNoEncontrado("No existe el usuario con id " + usuarioId + "."));
         Caja caja = new Caja();
         caja.setUsuario(usuario);
         caja.setEstado("ABIERTA");
@@ -77,7 +78,8 @@ public class CajaService {
         if (efectivoContado == null || efectivoContado.signum() < 0) {
             throw new ErrorNegocio("El efectivo contado no puede ser negativo.");
         }
-        Caja caja = cajaRepository.findById(cajaId)
+        // RN-41, RN-42: el cuadre espera a que terminen los cobros o anulaciones de esta caja.
+        Caja caja = cajaRepository.bloquearPorId(cajaId)
                 .orElseThrow(() -> new RecursoNoEncontrado("No existe la caja con id " + cajaId + "."));
         if (!caja.getUsuario().getId().equals(usuarioId)) {
             throw new ErrorNegocio("La caja no pertenece al usuario.");
