@@ -9,7 +9,7 @@ Versiones verificadas en octubre de 2026. El `pom.xml` de la raíz ya las incluy
 | JDK (Eclipse Temurin) | 21 (mínimo 17) | Compilar y ejecutar |
 | Maven | 3.9+ (o el wrapper `mvnw`) | Dependencias y build |
 | PostgreSQL | 16+ | Base de datos (vía Docker o instalación directa) |
-| Docker | Reciente | PostgreSQL local y pruebas con Testcontainers (obligatorio para las pruebas) |
+| Docker | Reciente | PostgreSQL local y pruebas de integración con Testcontainers (obligatorio para `./mvnw verify`) |
 | Git | Reciente | Control de versiones |
 | DBeaver o pgAdmin 4 | Reciente | Consultar la base de datos |
 | OpenCode | Reciente | Asistente de desarrollo (lee `AGENTS.md`) |
@@ -20,11 +20,11 @@ Versiones verificadas en octubre de 2026. El `pom.xml` de la raíz ya las incluy
 
 | Dependencia | Uso |
 |---|---|
-| `spring-boot-starter-webmvc` | API REST y servir `static/`. **Antes se llamaba `starter-web`.** |
+| `spring-boot-starter-webmvc` | API REST. **Antes se llamaba `starter-web`.** |
 | `spring-boot-starter-data-jpa` | Entidades y repositorios |
 | `spring-boot-starter-jdbc` | `JdbcClient` para reportes |
 | `spring-boot-starter-validation` | Validación de DTOs |
-| `spring-boot-starter-security` | Login, roles, BCrypt |
+| `spring-boot-starter-security` | Login, roles, BCrypt, CSRF |
 | `spring-boot-starter-restclient` | `RestClient` para el catálogo externo |
 | `org.postgresql:postgresql` | Driver (runtime) |
 | `spring-boot-starter-flyway` | Migraciones. **En Boot 4 `flyway-core` solo ya no basta.** |
@@ -48,7 +48,16 @@ Versiones verificadas en octubre de 2026. El `pom.xml` de la raíz ya las incluy
 | `org.testcontainers:testcontainers-junit-jupiter` y `testcontainers-postgresql` | PostgreSQL real en Docker. **Testcontainers 2.x usa el prefijo `testcontainers-` y la clase `org.testcontainers.postgresql.PostgreSQLContainer`.** |
 | `com.tngtech.archunit:archunit-junit5` (1.4.1) | Verifica las dependencias entre módulos |
 
-**No se usa H2.** El esquema usa extensiones, índices parciales, triggers y vistas con `FILTER` propios de PostgreSQL. Las pruebas corren contra PostgreSQL real.
+**No se usa H2.** El esquema usa extensiones, índices parciales, triggers y vistas con `FILTER` propios de PostgreSQL. Las pruebas que tocan la base corren contra PostgreSQL real.
+
+### Dos niveles de prueba
+
+| Nivel | Nombre de la clase | Docker | Plugin |
+|---|---|---|---|
+| Unitarias y arquitectura | `*Test` | No | Surefire (`./mvnw test`) |
+| Integración (Spring, base de datos, seguridad, concurrencia) | `*IT` | Sí, Testcontainers | Failsafe (`./mvnw verify`) |
+
+Ninguna prueba depende de una base de datos instalada a mano ni de `localhost:5435`. El `@SpringBootTest` de contexto pasa a ser una prueba `*IT` con Testcontainers.
 
 ## Cambios de Spring Boot 4 que afectan al código
 
@@ -64,7 +73,7 @@ Si el proyecto existente está en Spring Boot 3.5, ya no tiene soporte de códig
 
 ## Frontend
 
-El frontend será desarrollado en un proyecto separado que consuma esta API REST. No se entregará desde este backend. Para el lector de códigos y la tirilla, en el frontend se usarán las convenciones especificadas en los RFs (lector tipo teclado, `barcode-detector` si se usa cámara, y formato COP con una sola función).
+El frontend es un proyecto separado que consume esta API REST. Este backend no sirve archivos estáticos. Para el lector de códigos y la tirilla, en el frontend se usarán las convenciones especificadas en los RFs (lector tipo teclado, `barcode-detector` si se usa cámara, y formato COP con una sola función). Las reglas de sesión, CSRF y CORS que debe respetar el cliente están en RN-49 y en [04-arquitectura.md](04-arquitectura.md).
 
 ## Instalación de PostgreSQL con Docker
 
@@ -72,6 +81,8 @@ El frontend será desarrollado en un proyecto separado que consuma esta API REST
 cp .env.example .env      # y cambiar las claves
 docker compose up -d
 ```
+
+El `.env` y el `docker-compose.yml` deben usar la misma clave (`DB_CLAVE`); el valor por defecto de `application.properties` no debe ser una clave real.
 
 ## Configuración
 
@@ -88,6 +99,7 @@ docker compose up -d
 
 ```bash
 ./mvnw spring-boot:run        # arrancar (necesita PostgreSQL arriba)
-./mvnw test                   # pruebas (necesita Docker)
+./mvnw test                   # unitarias y arquitectura (sin Docker)
+./mvnw verify                 # todo, incluida la integración con Testcontainers (necesita Docker)
 ./mvnw -DskipTests package    # generar el JAR
 ```

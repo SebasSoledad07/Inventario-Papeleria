@@ -2,7 +2,7 @@
 
 ## Decisión
 
-**API REST backend monolítico modular, paquete por funcionalidad**, con Spring Boot 4 y PostgreSQL. El frontend se desarrollará por separado y consumirá esta API. No hay microservicios.
+**API REST backend monolítico modular, paquete por funcionalidad**, con Spring Boot 4 y PostgreSQL. El frontend es un proyecto aparte que consume esta API. No hay microservicios.
 
 Capas dentro de cada módulo:
 
@@ -12,10 +12,11 @@ Controller (REST + DTOs)  →  Service (reglas de negocio y @Transactional)  →
 
 Las reglas de negocio viven **solo** en los servicios (y en clases puras de cálculo que los servicios usan). Los controladores no calculan nada; los repositorios no deciden nada.
 
-Dos decisiones que se salen de lo habitual:
+Tres decisiones que se salen de lo habitual:
 
 1. **Reportes sin JPA.** El módulo `reporte` usa `JdbcClient` con SQL directo (ver [consultas-sql.md](consultas-sql.md)) y `record` como resultado.
-2. **El stock tiene un solo dueño.** La columna `productos.stock` solo la modifica el módulo `inventario` (RN-20). El módulo `producto` nunca escribe stock.
+2. **El stock tiene un solo dueño.** La columna `productos.stock` solo la modifica el módulo `inventario` (RN-20). El módulo `producto` nunca escribe stock, ni siquiera el inicial (ver "Stock inicial").
+3. **Comunicación entre módulos por eventos cuando la dependencia iría al revés.** Un evento lo publica el módulo de menor nivel y lo escucha el de mayor nivel, así no hay ciclos.
 
 ## Estructura de carpetas
 
@@ -25,13 +26,13 @@ papeleria/
 ├── pom.xml
 ├── docker-compose.yml            # PostgreSQL 16
 ├── .env.example
+├── .github/workflows/            # CI/CD (ver docs/09 cuando exista)
 ├── docs/                         # esta documentación
 ├── ops/
-│   ├── backup/pg_dump_diario.sh  # RNF-06: copias diarias, 30 días
-│   └── caddy/Caddyfile           # HTTPS local para la cámara (RNF-04)
+│   └── backup/pg_dump_diario.sh  # RNF-06: copias diarias, 30 días
 └── src/
     ├── main/
-    │   ├── java/com/papeleria/inventario/
+    │   ├── java/com/soledad/inventariopapeleria/
     │   │   ├── InventarioApplication.java      # fija TimeZone America/Bogota
     │   │   ├── compartido/                     # sin lógica de negocio
     │   │   │   ├── Pesos.java                  # formato COP y redondeo (RN-02, RN-03)
@@ -43,7 +44,7 @@ papeleria/
     │   │   ├── producto/
     │   │   │   ├── api/                        # controladores y DTOs
     │   │   │   ├── servicio/                   # ProductoService, HistorialPreciosService
-    │   │   │   ├── dominio/                    # Producto, Categoria, TarifaIva, Unidad
+    │   │   │   ├── dominio/                    # Producto, Categoria, TarifaIva, Unidad, ProductoCreado (evento)
     │   │   │   └── repositorio/
     │   │   ├── proveedor/
     │   │   ├── codigo/                         # ZXing: lectura de foto y etiquetas
@@ -54,10 +55,11 @@ papeleria/
     │   │   │   ├── api/
     │   │   │   ├── servicio/
     │   │   │   │   ├── InventarioService.java          # única puerta para cambiar stock
+    │   │   │   │   ├── StockInicialListener.java       # escucha ProductoCreado (RN-20)
     │   │   │   │   ├── CompraService.java
-    │   │   │   │   ├── ConteoFisicoService.java
+    │   │   │   │   ├── ConteoFisicoService.java        # sesiones en servidor (RN-46)
     │   │   │   │   └── CalculadoraCostoPromedio.java   # RN-23, pura
-    │   │   │   ├── dominio/                    # MovimientoInventario, TipoMovimiento, Compra
+    │   │   │   ├── dominio/                    # MovimientoInventario, TipoMovimiento, Compra, ConteoSesion, ConteoDetalle
     │   │   │   └── repositorio/
     │   │   │       └── StockRepository.java    # UPDATE ... WHERE stock >= :cantidad
     │   │   ├── venta/
@@ -78,18 +80,14 @@ papeleria/
     │   └── resources/
     │       ├── application.properties
     │       ├── application-dev.properties
-    │       ├── db/migration/                   # V1, V2, ... (Flyway)
-    │       └── static/                         # recursos estáticos (solo para desarrollo)
-    │           ├── login.html, index.html, caja.html, productos.html, inventario.html, reportes.html
-    │           ├── css/                        # app.css, tirilla.css (@page 58/80 mm)
-    │           ├── js/                         # api.js, formato.js, escaner.js, caja.js
-    │           │   └── vendor/                 # librerías JS copiadas localmente (sin CDN)
-    │           └── sonidos/
-    └── test/java/com/papeleria/inventario/
+    │       └── db/migration/                   # V1, V2, ... (Flyway)
+    └── test/java/com/soledad/inventariopapeleria/
         ├── unitarias/                          # calculadoras y generadores (sin Spring)
         ├── integracion/                        # Testcontainers + PostgreSQL real
         └── arquitectura/                       # verifica dependencias entre módulos
 ```
+
+El backend **no sirve archivos estáticos**. Todo el contrato con el frontend es la API REST documentada con OpenAPI.
 
 ## Dependencias permitidas entre módulos
 
@@ -103,22 +101,45 @@ papeleria/
 
 La dependencia va en un solo sentido: `venta → inventario → producto`. Si `producto` llamara a `inventario` habría un ciclo. Se verifica automáticamente con **ArchUnit** en `test/.../arquitectura/`.
 
+### Reglas ArchUnit
+
+Las tres primeras ya existen. Las dos últimas se agregan para cerrar el hueco del stock:
+
+1. Sin ciclos entre módulos.
+2. `producto` no depende de `inventario` ni de `venta`.
+3. `inventario` no depende de `venta`.
+4. Solo `inventario` puede depender de `StockRepository`.
+5. Los controladores no dependen de clases del paquete `dominio` como tipo de retorno ni de parámetro (las entidades no salen por la API).
+
+Además, la entidad `Producto` mapea la columna `stock` con `insertable = false, updatable = false`: JPA nunca escribe stock.
+
+## Stock inicial (RN-20)
+
+Al crear un producto con stock inicial, `ProductoService.crear` **no escribe el stock**. Publica un evento `ProductoCreado(productoId, stockInicial, usuario)` que `StockInicialListener` (módulo `inventario`) recibe de forma síncrona y convierte en una llamada a `InventarioService`, que registra el movimiento `STOCK_INICIAL`. El listener corre dentro de la misma transacción: si falla, no se crea el producto. La dirección de la dependencia se mantiene (`inventario → producto`).
+
 ## Dónde vive cada regla crítica
 
 | Regla | Clase | Cómo se cumple |
 |---|---|---|
 | RN-19 stock no negativo | `StockRepository` | `UPDATE ... WHERE stock >= :cantidad`, más el `CHECK` de la BD |
-| RN-20 kárdex siempre | `InventarioService` | Único método que cambia stock y registra el movimiento |
+| RN-20 kárdex siempre | `InventarioService` | Único método que cambia stock y registra el movimiento, incluido `STOCK_INICIAL` |
 | RN-31 consecutivo sin saltos | `ConsecutivoService` | `UPDATE ... RETURNING` dentro de la transacción de la venta |
 | RN-37 venta atómica | `VentaService.confirmar()` | Un solo `@Transactional`: consecutivo, detalles, pagos, descuento de stock |
+| RN-47 anulación solo con caja abierta | `VentaService.anular()` | Rechaza con error de negocio si la caja de la venta está `CERRADA` |
 | RN-11 IVA | `TarifaIva` + `CalculadoraVenta` | Clases puras, probadas con tablas de casos |
 | RN-23 costo promedio | `CalculadoraCostoPromedio` | Función pura invocada por `CompraService` |
-| RN-44 permisos | `SecurityConfig` + `@PreAuthorize` | Costos y utilidad solo `ADMIN`; los DTOs para otros roles no incluyen costo |
+| RN-46 conteo físico | `ConteoFisicoService` | Sesión persistida; aplicar = una sola transacción de ajustes |
+| RN-44 / RN-48 permisos | `SecurityConfig` + `@PreAuthorize` | Costos y utilidad solo `ADMIN`; precios solo `ADMIN`; los DTOs para otros roles no incluyen costo |
+| RN-49 sesión y CSRF | `SecurityConfig` | CSRF con `CookieCsrfTokenRepository`, cookie `SameSite`, CORS por variable de entorno |
 | RN-39 zona horaria | `application.properties` + `InventarioApplication` | `America/Bogota` en JVM, Hibernate y Jackson |
 
-## Frontend
+## Seguridad y frontend separado
 
-El frontend es una aplicación separada (HTML + JavaScript) que consume esta API REST. Solo quedan, de manera temporal, recursos estáticos mínimos en `src/main/resources/static/` para facilitar la validación de la API durante el desarrollo. Estos archivos **no** forman parte del alcance de despliegue obligatorio de este backend.
+El frontend consume la API con la cookie de sesión (RN-49). El cliente debe leer la cookie `XSRF-TOKEN` y enviarla en la cabecera `X-XSRF-TOKEN` en cada POST, PUT o DELETE, y hacer las peticiones con `credentials: 'include'`.
+
+`SameSite=Lax` funciona mientras el frontend y la API estén en el mismo sitio (por ejemplo `app.papeleria.co` y `api.papeleria.co`, o `localhost` con puertos distintos). Si el frontend queda en un dominio distinto, la cookie necesita `SameSite=None; Secure` y la protección contra CSRF depende por completo del token. Esa decisión de despliegue hay que tomarla antes de producción.
+
+Swagger UI y `/v3/api-docs` solo deben estar habilitados en el perfil `dev`.
 
 ## Convenciones de código
 
