@@ -129,9 +129,15 @@ Al crear un producto con stock inicial, `ProductoService.crear` **no escribe el 
 | RN-11 IVA | `TarifaIva` + `CalculadoraVenta` | Clases puras, probadas con tablas de casos |
 | RN-23 costo promedio | `CalculadoraCostoPromedio` | Función pura invocada por `CompraService` |
 | RN-46 conteo físico | `ConteoFisicoService` | Sesión persistida; aplicar = una sola transacción de ajustes |
-| RN-44 / RN-48 permisos | `SecurityConfig` + `@PreAuthorize` | Costos y utilidad solo `ADMIN`; precios solo `ADMIN`; los DTOs para otros roles no incluyen costo |
+| RN-44 / RN-48 permisos | `SecurityConfig` y `ProductoService` | Costos y utilidad solo `ADMIN`, que también fija precios y activa productos. Los DTOs para otros roles no incluyen costo. |
 | RN-49 sesión y CSRF | `SecurityConfig` | CSRF con `CookieCsrfTokenRepository`, cookie `SameSite`, CORS por variable de entorno |
 | RN-39 zona horaria | `application.properties` + `InventarioApplication` | `America/Bogota` en JVM, Hibernate y Jackson |
+
+## Gestión de productos inactivos
+
+`POST /api/producto` crea un producto inactivo con `precioVenta: null` para `BODEGUERO`. Si envía un precio en el alta, la API devuelve 403. `ADMIN` puede consultar los pendientes en `GET /api/producto/inactivos`, fijar el precio en `PUT /api/producto/{id}/precio` y activar en `PUT /api/producto/{id}/activar`.
+
+`ADMIN` y `BODEGUERO` pueden inactivar con `PUT /api/producto/{id}/inactivar`. Los productos inactivos quedan fuera del listado y las búsquedas normales. `DELETE /api/producto/{id}` devuelve 405 (RN-17).
 
 ## Seguridad y frontend separado
 

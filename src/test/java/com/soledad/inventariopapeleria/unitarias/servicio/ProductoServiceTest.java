@@ -72,7 +72,7 @@ class ProductoServiceTest {
     @Test
     void actualizarRegistraHistorialDePrecioYNoTocaElStock() {
         Producto p = productoActivo();
-        when(productoRepository.findById(1L)).thenReturn(Optional.of(p));
+        when(productoRepository.bloquearPorId(1L)).thenReturn(Optional.of(p));
         when(categoriaRepository.findById(2L)).thenReturn(Optional.of(categoria("Utiles")));
         when(productoRepository.save(any(Producto.class))).thenAnswer(inv -> inv.getArgument(0));
 
@@ -95,7 +95,7 @@ class ProductoServiceTest {
     @Test
     void actualizarSinCambioDePrecioNoRegistraHistorial() {
         Producto p = productoActivo();
-        when(productoRepository.findById(1L)).thenReturn(Optional.of(p));
+        when(productoRepository.bloquearPorId(1L)).thenReturn(Optional.of(p));
         when(categoriaRepository.findById(2L)).thenReturn(Optional.of(categoria("Utiles")));
         when(productoRepository.save(any(Producto.class))).thenAnswer(inv -> inv.getArgument(0));
 
@@ -110,7 +110,7 @@ class ProductoServiceTest {
     @Test
     void actualizarConCodigoDeOtroProductoLanzaError() {
         Producto p = productoActivo();
-        when(productoRepository.findById(1L)).thenReturn(Optional.of(p));
+        when(productoRepository.bloquearPorId(1L)).thenReturn(Optional.of(p));
         when(productoRepository.existsByCodigoBarras("7777777777777")).thenReturn(true);
 
         var req = new ProductoRequest("7777777777777", "Lapiz", "Faber", 2L, null,
@@ -124,7 +124,7 @@ class ProductoServiceTest {
     @Test
     void inactivarMarcaElProductoInactivo() {
         Producto p = productoActivo();
-        when(productoRepository.findById(1L)).thenReturn(Optional.of(p));
+        when(productoRepository.bloquearPorId(1L)).thenReturn(Optional.of(p));
         when(productoRepository.save(any(Producto.class))).thenAnswer(inv -> inv.getArgument(0));
 
         var dto = servicio.inactivar(1L, 5L);
@@ -137,7 +137,7 @@ class ProductoServiceTest {
     void activarMarcaElProductoActivo() {
         Producto p = productoActivo();
         p.setActivo(false);
-        when(productoRepository.findById(1L)).thenReturn(Optional.of(p));
+        when(productoRepository.bloquearPorId(1L)).thenReturn(Optional.of(p));
         when(productoRepository.save(any(Producto.class))).thenAnswer(inv -> inv.getArgument(0));
 
         var dto = servicio.activar(1L, 5L);

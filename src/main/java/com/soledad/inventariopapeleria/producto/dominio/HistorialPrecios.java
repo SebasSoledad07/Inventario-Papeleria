@@ -26,7 +26,7 @@ public class HistorialPrecios {
     @JoinColumn(name = "producto_id", nullable = false)
     private Producto producto;
 
-    @Column(name = "precio_anterior", nullable = false)
+    @Column(name = "precio_anterior")
     private BigDecimal precioAnterior;
 
     @Column(name = "precio_nuevo", nullable = false)

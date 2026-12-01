@@ -1,8 +1,11 @@
 package com.soledad.inventariopapeleria.integracion;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
+import static org.springframework.security.test.web.servlet.response.SecurityMockMvcResultMatchers.authenticated;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -28,10 +31,13 @@ import javax.sql.DataSource;
 import org.apache.poi.ss.usermodel.WorkbookFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -196,6 +202,103 @@ class CajaVentasIT {
         assertThat(entero("SELECT count(*) FROM historial_precios")).isEqualTo(2);
     }
 
+    @ParameterizedTest
+    @EnumSource(Rol.class)
+    void matrizDeRolesDelCatalogo_RN17_RN44_RN48(Rol rol) throws Exception {
+        long productoId = crearProducto(1);
+        var sesion = iniciarSesion("actor", rol);
+        boolean admin = rol == Rol.ADMIN;
+        boolean gestionaCatalogo = admin || rol == Rol.BODEGUERO;
+        String ruta = "/api/producto/" + productoId;
+        if (admin) {
+            jdbc.sql("UPDATE productos SET activo = false WHERE id = ?").param(productoId).update();
+        }
+
+        var alta = darDeAlta(sesion, 1L, "2000000000015", "UNIDAD", 0,
+                rol == Rol.BODEGUERO ? null : 1500);
+        alta.andExpect(status().is(gestionaCatalogo ? 200 : 403));
+        if (gestionaCatalogo) {
+            alta.andExpect(jsonPath("$.activo").value(admin));
+            if (admin) {
+                alta.andExpect(jsonPath("$.precioVenta").value(1500));
+                assertThat(entero("""
+                        SELECT count(*) FROM historial_precios h JOIN productos p ON h.producto_id = p.id
+                        WHERE p.codigo_barras = '2000000000015' AND h.precio_anterior IS NULL
+                        AND h.precio_nuevo = 1500
+                        """)).isEqualTo(1);
+            } else {
+                alta.andExpect(jsonPath("$.precioVenta").doesNotExist())
+                        .andExpect(jsonPath("$.costo").doesNotHaveJsonPath());
+                assertThat(entero("SELECT count(*) FROM productos WHERE precio_venta IS NULL AND NOT activo")).isEqualTo(1);
+            }
+        }
+
+        api.perform(get("/api/producto/inactivos").session(sesion))
+                .andExpect(status().is(admin ? 200 : 403));
+        api.perform(put(ruta + "/precio").with(CajaVentasIT::conTokenCsrf).session(sesion)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"precioVenta\":2000}"))
+                .andExpect(status().is(admin ? 200 : 403));
+        assertThat(jdbc.sql("SELECT precio_venta FROM productos WHERE id = ?")
+                .param(productoId).query(Integer.class).single()).isEqualTo(admin ? 2000 : 1000);
+
+        api.perform(put(ruta + "/activar").with(CajaVentasIT::conTokenCsrf).session(sesion))
+                .andExpect(status().is(admin ? 200 : 403));
+        api.perform(delete(ruta).with(CajaVentasIT::conTokenCsrf).session(sesion))
+                .andExpect(status().isMethodNotAllowed());
+        assertThat(stock(productoId)).isEqualTo(1);
+        assertThat(jdbc.sql("SELECT activo FROM productos WHERE id = ?")
+                .param(productoId).query(Boolean.class).single()).isTrue();
+        api.perform(put(ruta + "/inactivar").with(CajaVentasIT::conTokenCsrf).session(sesion))
+                .andExpect(status().is(gestionaCatalogo ? 200 : 403));
+        assertThat(jdbc.sql("SELECT activo FROM productos WHERE id = ?")
+                .param(productoId).query(Boolean.class).single()).isEqualTo(!gestionaCatalogo);
+    }
+
+    @Test
+    void precioPendienteSoloSeFijaPorAdminAntesDeActivar_RN05_RN07_RN17_RN48() throws Exception {
+        var bodega = iniciarSesion("bodega", Rol.BODEGUERO);
+        var admin = iniciarSesion("admin", Rol.ADMIN);
+        long categoriaId = crearCategoria();
+        String codigo = "2000000000008";
+        darDeAlta(bodega, categoriaId, codigo, "UNIDAD", 0, 1500).andExpect(status().isForbidden());
+        darDeAlta(bodega, categoriaId, codigo, "UNIDAD", 0, null)
+                .andExpect(status().isOk()).andExpect(jsonPath("$.activo").value(false));
+        long productoId = jdbc.sql("SELECT id FROM productos").query(Long.class).single();
+        String ruta = "/api/producto/" + productoId;
+
+        api.perform(put(ruta).with(CajaVentasIT::conTokenCsrf).session(bodega)
+                        .contentType(MediaType.APPLICATION_JSON).content("""
+                                {"nombre":"Cuaderno","categoriaId":%d,"unidad":"UNIDAD","tarifaIva":"19","precioVenta":1500}
+                                """.formatted(categoriaId)))
+                .andExpect(status().isForbidden());
+        api.perform(put(ruta + "/activar").with(CajaVentasIT::conTokenCsrf).session(admin))
+                .andExpect(status().isBadRequest());
+        assertThatThrownBy(() -> jdbc.sql("UPDATE productos SET activo = true WHERE id = ?").param(productoId).update())
+                .isInstanceOf(DataIntegrityViolationException.class)
+                .hasMessageContaining("ck_producto_activo_con_precio");
+        assertThat(entero("SELECT count(*) FROM historial_precios")).isZero();
+
+        api.perform(put(ruta + "/precio").with(CajaVentasIT::conTokenCsrf).session(admin)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"precioVenta\":1500}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.activo").value(false));
+        assertThat(entero("""
+                SELECT count(*) FROM historial_precios h JOIN usuarios u ON h.usuario_id = u.id
+                WHERE h.precio_anterior IS NULL AND h.precio_nuevo = 1500 AND u.usuario = 'admin' AND h.fecha IS NOT NULL
+                """)).isEqualTo(1);
+        api.perform(get("/api/producto/inactivos").session(admin))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].id").value(productoId));
+        api.perform(get("/api/producto").session(admin)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        api.perform(get("/api/producto/buscar").param("q", "Cuaderno").session(admin))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        api.perform(get("/api/producto/codigo/{codigo}", codigo).session(admin)).andExpect(status().isNotFound());
+
+        api.perform(put(ruta + "/activar").with(CajaVentasIT::conTokenCsrf).session(admin))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.activo").value(true));
+        api.perform(get("/api/producto/codigo/{codigo}", codigo).session(bodega))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.precioVenta").value(1500))
+                .andExpect(jsonPath("$.costo").doesNotHaveJsonPath());
+    }
+
     @Test
     void bodegaPuedeRegistrarComprasPeroSoloAdminConsultaSusCostos_RN44() throws Exception {
         long productoId = crearProducto(1);
@@ -221,7 +324,7 @@ class CajaVentasIT {
         var bodega = iniciarSesion("bodega", Rol.BODEGUERO);
         long categoriaId = crearCategoria();
 
-        darDeAlta(bodega, categoriaId, "2000000000008", "UNIDAD", 7)
+        darDeAlta(bodega, categoriaId, "2000000000008", "UNIDAD", 7, null)
                 .andExpect(status().isOk()).andExpect(jsonPath("$.stock").value(7));
 
         long productoId = jdbc.sql("SELECT id FROM productos").query(Long.class).single();
@@ -264,6 +367,7 @@ class CajaVentasIT {
         try {
             darDeAlta(admin, categoriaId, "2000000000008", "UNIDAD", 4).andExpect(status().isInternalServerError());
             assertThat(entero("SELECT count(*) FROM productos")).isZero();
+            assertThat(entero("SELECT count(*) FROM historial_precios")).isZero();
             assertThat(entero("SELECT count(*) FROM movimientos_inventario")).isZero();
             assertThat(entero("SELECT count(*) FROM auditoria WHERE accion = 'CREAR_PRODUCTO'")).isZero();
         } finally {
@@ -629,7 +733,8 @@ class CajaVentasIT {
                 .andExpect(status().isOk()).andReturn().getRequest().getSession(false);
         assertThat(sesion).isInstanceOf(MockHttpSession.class);
         api.perform(get("/api/auth/sesion").session((MockHttpSession) sesion))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.rol").value(rol.name()));
+                .andExpect(status().isOk()).andExpect(authenticated().withRoles(rol.name()))
+                .andExpect(jsonPath("$.rol").value(rol.name()));
         return (MockHttpSession) sesion;
     }
 
@@ -755,10 +860,15 @@ class CajaVentasIT {
 
     private ResultActions darDeAlta(MockHttpSession sesion, long categoriaId, String codigo, String unidad,
                                     Integer stockInicial) throws Exception {
+        return darDeAlta(sesion, categoriaId, codigo, unidad, stockInicial, 1000);
+    }
+
+    private ResultActions darDeAlta(MockHttpSession sesion, long categoriaId, String codigo, String unidad,
+                                    Integer stockInicial, Integer precio) throws Exception {
         return api.perform(post("/api/producto").with(CajaVentasIT::conTokenCsrf).session(sesion).contentType(MediaType.APPLICATION_JSON).content("""
                 {"nombre":"Cuaderno","codigoBarras":"%s","categoriaId":%d,"unidad":"%s","tarifaIva":"19",
-                 "precioVenta":1000,"stockInicial":%s}
-                """.formatted(codigo, categoriaId, unidad, stockInicial)));
+                 "precioVenta":%s,"stockInicial":%s}
+                """.formatted(codigo, categoriaId, unidad, precio, stockInicial)));
     }
 
     private ResultActions registrarCompra(MockHttpSession sesion, long proveedorId, String factura,

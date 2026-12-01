@@ -8,6 +8,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -43,6 +44,14 @@ public class GlobalHandler {
     @ExceptionHandler(AccessDeniedException.class)
     public ResponseEntity<ErrorRespuesta> accesoDenegado(AccessDeniedException ex, HttpServletRequest req) {
         return respuesta(HttpStatus.FORBIDDEN, "No tiene permiso para realizar esta accion.", req);
+    }
+
+    /** Devuelve 405 y los métodos permitidos cuando la ruta no admite el método recibido. */
+    @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
+    public ResponseEntity<ErrorRespuesta> metodoNoPermitido(HttpRequestMethodNotSupportedException ex,
+                                                            HttpServletRequest req) {
+        return ResponseEntity.status(ex.getStatusCode()).headers(ex.getHeaders())
+                .body(ErrorRespuesta.de("El método HTTP no está permitido para este recurso.", req.getRequestURI()));
     }
 
     @ExceptionHandler(Exception.class)

@@ -53,7 +53,7 @@ public class Producto {
     @Column(name = "tarifa_iva", nullable = false, length = 20)
     private TarifaIva tarifaIva;
 
-    @Column(name = "precio_venta", nullable = false)
+    @Column(name = "precio_venta")
     private BigDecimal precioVenta;
 
     @Column(nullable = false)

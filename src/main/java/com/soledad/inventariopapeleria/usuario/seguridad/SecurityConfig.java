@@ -127,10 +127,12 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.PUT, "/api/categoria/**").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.DELETE, "/api/categoria/**").hasRole("ADMIN")
                         // Productos y proveedores: ADMIN y BODEGUERO crean, editan e inactivan
-                        .requestMatchers(HttpMethod.PUT, "/api/producto/*/precio").hasRole("ADMIN") // RN-44
+                        .requestMatchers("/api/producto/inactivos").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.PUT, "/api/producto/*/precio", "/api/producto/*/activar")
+                        .hasRole("ADMIN") // RN-44, RN-48
                         .requestMatchers(HttpMethod.POST, "/api/producto/**", "/api/proveedor/**").hasAnyRole("ADMIN", "BODEGUERO")
                         .requestMatchers(HttpMethod.PUT, "/api/producto/**", "/api/proveedor/**").hasAnyRole("ADMIN", "BODEGUERO")
-                        .requestMatchers(HttpMethod.DELETE, "/api/producto/**", "/api/proveedor/**").hasAnyRole("ADMIN", "BODEGUERO")
+                        .requestMatchers(HttpMethod.DELETE, "/api/proveedor/**").hasAnyRole("ADMIN", "BODEGUERO")
                         // Inventario: entradas, ajustes, conteo y kardex solo ADMIN y BODEGUERO
                         .requestMatchers("/api/inventario/**").hasAnyRole("ADMIN", "BODEGUERO")
                         // Caja y ventas: solo ADMIN y CAJERO

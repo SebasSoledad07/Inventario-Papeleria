@@ -8,7 +8,6 @@ import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
-import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -50,6 +49,12 @@ public class ProductoController {
         return visiblesPara(servicio.listarActivos(), actor);
     }
 
+    /** Permite al administrador localizar productos pendientes de precio o activación (RN-48). */
+    @GetMapping("/inactivos")
+    public List<ProductoDto> listarInactivos() {
+        return servicio.listarInactivos();
+    }
+
     @PutMapping("/{id}/precio")
     public ProductoDto actualizarPrecio(@PathVariable Long id, @RequestBody Map<String, BigDecimal> body,
                                         @AuthenticationPrincipal UsuarioDatos actor) {
@@ -64,7 +69,8 @@ public class ProductoController {
         return servicio.actualizar(id, req, actor.getId(), esAdmin).visiblePara(esAdmin);
     }
 
-    @DeleteMapping("/{id}")
+    /** Inactiva el producto conservando su historial (RN-17). */
+    @PutMapping("/{id}/inactivar")
     public ProductoDto inactivar(@PathVariable Long id, @AuthenticationPrincipal UsuarioDatos actor) {
         return servicio.inactivar(id, actor.getId()).visiblePara(actor.getRol() == Rol.ADMIN);
     }
