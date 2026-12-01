@@ -24,8 +24,8 @@ public class ExportadorExcel {
                 for (Map<String, Object> fila : filas) {
                     Row row = sheet.createRow(r++);
                     c = 0;
-                    for (Object val : fila.values()) {
-                        row.createCell(c++).setCellValue(val == null ? "" : val.toString());
+                    for (String columna : first.keySet()) {
+                        row.createCell(c++).setCellValue(FormatoExportacion.valor(columna, fila.get(columna)));
                     }
                 }
                 for (int i = 0; i < first.keySet().size(); i++) {

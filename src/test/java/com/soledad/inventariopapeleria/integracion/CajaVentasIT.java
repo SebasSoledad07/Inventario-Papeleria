@@ -2,11 +2,14 @@ package com.soledad.inventariopapeleria.integracion;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.hamcrest.Matchers.contains;
+import static org.junit.jupiter.api.Assertions.assertTimeout;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.springframework.security.test.web.servlet.response.SecurityMockMvcResultMatchers.authenticated;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
@@ -19,6 +22,8 @@ import jakarta.servlet.http.Cookie;
 import java.io.ByteArrayInputStream;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.time.Duration;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -34,6 +39,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.openpdf.text.pdf.PdfReader;
+import org.openpdf.text.pdf.parser.PdfTextExtractor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -43,6 +50,7 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpSession;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
@@ -538,6 +546,150 @@ class CajaVentasIT {
     }
 
     @Test
+    void decodificaYEncuentraElProductoConNombreYPrecioEnMenosDeUnSegundo_RF06_RF11_RN01() throws Exception {
+        var cajero = iniciarSesion("caja", Rol.CAJERO);
+        crearProducto(3);
+        String codigo = "2000000000008";
+        byte[] etiqueta = api.perform(get("/api/codigos/{codigo}/etiqueta", codigo).session(cajero))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();
+        var foto = new MockMultipartFile("archivo", "etiqueta.png", MediaType.IMAGE_PNG_VALUE, etiqueta);
+
+        assertTimeout(Duration.ofSeconds(1), () -> {
+            api.perform(multipart("/api/codigos/decodificar").file(foto)
+                            .with(CajaVentasIT::conTokenCsrf).session(cajero))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.codigo").value(codigo));
+            api.perform(get("/api/producto/codigo/{codigo}", codigo).session(cajero))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.nombre").value("Cuaderno"))
+                    .andExpect(jsonPath("$.precioVenta").value(1000));
+        });
+    }
+
+    @Test
+    void confirmaUnaSalidaPorProductoEIncluyeIvaRedondeadoPorLinea_RN11_RN37() throws Exception {
+        var admin = iniciarSesion("admin", Rol.ADMIN);
+        long primero = crearProducto(5);
+        long segundo = productoDeReporte("2000000000015", "Lápiz", 3, 0, true);
+        jdbc.sql("UPDATE productos SET precio_venta = 3 WHERE id = ?").param(primero).update();
+        abrirCaja(admin);
+        confirmar(admin, """
+                {"items":[{"productoId":%d,"cantidad":1},{"productoId":%d,"cantidad":1},{"productoId":%d,"cantidad":1}],
+                 "pagos":[{"medio":"EFECTIVO","valor":1006}]}
+                """.formatted(primero, segundo, primero))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(1006))
+                .andExpect(jsonPath("$.ivaTotal").value(160))
+                .andExpect(jsonPath("$.detalle[?(@.precioUnitario == 3)].iva", contains(0, 0)));
+
+        assertThat(stock(primero)).isEqualTo(3);
+        assertThat(stock(segundo)).isEqualTo(2);
+        for (long productoId : new long[] {primero, segundo}) {
+            api.perform(get("/api/inventario/productos/{id}/kardex", productoId).session(admin))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
+                    .andExpect(jsonPath("$[0].tipo").value("SALIDA_VENTA"))
+                    .andExpect(jsonPath("$[0].cantidad").value(productoId == primero ? 2 : 1))
+                    .andExpect(jsonPath("$[0].stockResultante").value(productoId == primero ? 3 : 2));
+        }
+    }
+
+    @Test
+    void reportesDeVentaExcluyenLaAnulacionYElStockSeDevuelve_RN38() throws Exception {
+        var admin = iniciarSesion("admin", Rol.ADMIN);
+        long producto = crearProducto(5);
+        abrirCaja(admin);
+        confirmar(admin, venta(producto, 1, 1_000)).andExpect(status().isOk());
+        confirmar(admin, venta(producto, 2, 2_000)).andExpect(status().isOk());
+        long anulada = jdbc.sql("SELECT id FROM ventas WHERE consecutivo = 2").query(Long.class).single();
+        anular(admin, anulada).andExpect(status().isOk());
+        assertThat(stock(producto)).isEqualTo(4);
+
+        LocalDate hoy = LocalDate.now();
+        api.perform(get("/api/reporte/ventas-periodo").session(admin)
+                        .param("desde", hoy.minusDays(1).toString()).param("hasta", hoy.plusDays(1).toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.periodos.length()").value(1))
+                .andExpect(jsonPath("$.periodos[0].numero_ventas").value(1))
+                .andExpect(jsonPath("$.periodos[0].total").value(1000))
+                .andExpect(jsonPath("$.pagos[0].valor").value(1000));
+        api.perform(get("/api/reporte/productos-mas-vendidos").session(admin)
+                        .param("desde", hoy.minusDays(1).toString()).param("hasta", hoy.plusDays(1).toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].unidades").value(1))
+                .andExpect(jsonPath("$[0].valor").value(1000));
+    }
+
+    @Test
+    void stockBajoIncluyeSoloActivosEnElMinimoOInferior_RN25_RN26() throws Exception {
+        var admin = iniciarSesion("admin", Rol.ADMIN);
+        crearCategoria();
+        productoDeReporte("2000000000008", "Agotado", 0, 2, true);
+        productoDeReporte("2000000000015", "Mínimo propio", 3, 3, true);
+        productoDeReporte("2000000000022", "Mínimo por defecto", 5, null, true);
+        productoDeReporte("2000000000039", "Stock normal", 6, null, true);
+        productoDeReporte("2000000000046", "Inactivo", 0, 5, false);
+
+        api.perform(get("/api/reporte/stock-bajo").session(admin))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[*].codigo_barras",
+                        contains("2000000000008", "2000000000015", "2000000000022")))
+                .andExpect(jsonPath("$[1].stock_minimo").value(3))
+                .andExpect(jsonPath("$[2].stock_minimo").value(5));
+    }
+
+    @Test
+    void porAgotarseCoincideConDiasDeInventarioCalculadosAMano_RN26_RN27() throws Exception {
+        var admin = iniciarSesion("admin", Rol.ADMIN);
+        crearCategoria();
+        long cuatroDias = productoDeReporte("2000000000008", "Cuatro días", 68, 5, true);
+        long cincoDias = productoDeReporte("2000000000015", "Cinco días", 42, 5, true);
+        long sieteDias = productoDeReporte("2000000000022", "En el umbral", 37, 5, true);
+        long inactivo = productoDeReporte("2000000000039", "Inactivo", 42, 5, true);
+        productoDeReporte("2000000000046", "Sin ventas", 6, 5, true);
+        abrirCaja(admin);
+        confirmar(admin, venta(cuatroDias, 60, 60_000)).andExpect(status().isOk());
+        confirmar(admin, venta(cincoDias, 36, 36_000)).andExpect(status().isOk());
+        confirmar(admin, venta(sieteDias, 30, 30_000)).andExpect(status().isOk());
+        confirmar(admin, venta(inactivo, 36, 36_000)).andExpect(status().isOk());
+        jdbc.sql("UPDATE productos SET activo = false WHERE id = ?").param(inactivo).update();
+
+        // 8 / (60 / 30) = 4, 6 / (36 / 30) = 5 y 7 / (30 / 30) = 7, justo en el umbral.
+        api.perform(get("/api/reporte/por-agotarse").session(admin))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[*].codigo_barras",
+                        contains("2000000000008", "2000000000015")))
+                .andExpect(jsonPath("$[0].promedio_diario").value(2))
+                .andExpect(jsonPath("$[0].dias_inventario").value(4))
+                .andExpect(jsonPath("$[1].promedio_diario").value(1.2))
+                .andExpect(jsonPath("$[1].dias_inventario").value(5));
+    }
+
+    @Test
+    void tirillaYExportacionesPresentanImportesEnPesosColombianos_RN03() throws Exception {
+        var admin = iniciarSesion("admin", Rol.ADMIN);
+        long producto = crearProducto(2);
+        jdbc.sql("UPDATE productos SET precio_venta = 12500, tarifa_iva = '0' WHERE id = ?")
+                .param(producto).update();
+        abrirCaja(admin);
+        confirmar(admin, venta(producto, 1, 15_000)).andExpect(status().isOk());
+        long ventaId = jdbc.sql("SELECT id FROM ventas").query(Long.class).single();
+
+        api.perform(get("/api/venta/{id}/tirilla", ventaId).session(admin)).andExpect(status().isOk())
+                .andExpect(content().string(containsString("Cuaderno x1 $ 12.500")))
+                .andExpect(content().string(containsString("Subtotal: $ 12.500")))
+                .andExpect(content().string(containsString("Descuento: $ 0")))
+                .andExpect(content().string(containsString("IVA: $ 0")))
+                .andExpect(content().string(containsString("TOTAL: $ 12.500")))
+                .andExpect(content().string(containsString("Cambio: $ 2.500")))
+                .andExpect(content().string(containsString("EFECTIVO: $ 15.000")));
+
+        byte[] excel = exportarProductosVendidos(admin, "excel");
+        try (var libro = WorkbookFactory.create(new ByteArrayInputStream(excel))) {
+            var hoja = libro.getSheetAt(0);
+            assertThat(hoja.getRow(0).getCell(3).getStringCellValue()).isEqualTo("unidades");
+            assertThat(hoja.getRow(1).getCell(3).getStringCellValue()).isEqualTo("1");
+            assertThat(hoja.getRow(0).getCell(4).getStringCellValue()).isEqualTo("valor");
+            assertThat(hoja.getRow(1).getCell(4).getStringCellValue()).isEqualTo("$ 12.500");
+        }
+        try (var pdf = new PdfReader(exportarProductosVendidos(admin, "pdf"))) {
+            assertThat(new PdfTextExtractor(pdf).getTextFromPage(1)).contains("$ 12.500");
+        }
+    }
+
+    @Test
     void soloAdministradorPuedeAnularYLaDevolucionSeRegistra_RN38_RN44() throws Exception {
         var cajero = iniciarSesion("caja", Rol.CAJERO);
         var administrador = iniciarSesion("administracion", Rol.ADMIN);
@@ -870,31 +1022,41 @@ class CajaVentasIT {
         assertThat(entero("SELECT count(*) FROM auditoria WHERE accion = 'ANULAR_VENTA'")).isEqualTo(1);
     }
 
-    @Test
-    void revierteTodaLaVentaSiFallaElSegundoDescuentoDeStock_RN31_RN37() throws Exception {
+    @ParameterizedTest
+    @CsvSource({"0, 1", "2, 3", "5, 6"})
+    void revierteLaVentaYReutilizaElSiguienteConsecutivo_RN31_RN37(int ventasPrevias, int siguiente) throws Exception {
         var cajero = iniciarSesion("caja", Rol.CAJERO);
         abrirCaja(cajero);
-        long producto = crearProducto(1);
-        // Cada línea pasa la lectura inicial. El segundo descuento falla tras el primero.
+        long producto = crearProducto(ventasPrevias + 1);
+        long insuficiente = productoDeReporte("2000000000015", "Lápiz", 1, 0, true);
+        for (int numero = 1; numero <= ventasPrevias; numero++) {
+            confirmar(cajero, venta(producto, 1, 1_000)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.consecutivo").value(numero));
+        }
+
+        // El segundo producto falla en el descuento agrupado, después de descontar el primero.
         String solicitud = """
-                {"items":[{"productoId":%d,"cantidad":1},{"productoId":%d,"cantidad":1}],
-                 "pagos":[{"medio":"EFECTIVO","valor":2000}]}
-                """.formatted(producto, producto);
+                {"items":[{"productoId":%d,"cantidad":1},{"productoId":%d,"cantidad":1},{"productoId":%d,"cantidad":1}],
+                 "pagos":[{"medio":"EFECTIVO","valor":3000}]}
+                """.formatted(producto, insuficiente, insuficiente);
 
         confirmar(cajero, solicitud).andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.mensaje", containsString("Disponible: 0")));
+                .andExpect(jsonPath("$.mensaje", containsString("Disponible: 1, solicitado: 2")));
 
         assertThat(stock(producto)).isEqualTo(1);
-        assertThat(entero("SELECT count(*) FROM ventas")).isZero();
-        assertThat(entero("SELECT count(*) FROM detalle_venta")).isZero();
-        assertThat(entero("SELECT count(*) FROM pagos_venta")).isZero();
-        assertThat(entero("SELECT count(*) FROM movimientos_inventario")).isZero();
+        assertThat(stock(insuficiente)).isEqualTo(1);
+        assertThat(entero("SELECT count(*) FROM ventas")).isEqualTo(ventasPrevias);
+        assertThat(entero("SELECT count(*) FROM detalle_venta")).isEqualTo(ventasPrevias);
+        assertThat(entero("SELECT count(*) FROM pagos_venta")).isEqualTo(ventasPrevias);
+        assertThat(entero("SELECT count(*) FROM movimientos_inventario")).isEqualTo(ventasPrevias);
         assertThat(entero("SELECT count(*) FROM auditoria WHERE accion IN ('DESCONTAR_STOCK', 'CONFIRMAR_VENTA')"))
-                .isZero();
-        assertThat(entero("SELECT ultimo FROM consecutivos WHERE nombre = 'VENTA'")).isZero();
+                .isEqualTo(ventasPrevias * 2);
+        assertThat(entero("SELECT ultimo FROM consecutivos WHERE nombre = 'VENTA'")).isEqualTo(ventasPrevias);
 
         confirmar(cajero, venta(producto, 1, 1_000)).andExpect(status().isOk())
-                .andExpect(jsonPath("$.consecutivo").value(1));
+                .andExpect(jsonPath("$.consecutivo").value(siguiente));
+        assertThat(jdbc.sql("SELECT consecutivo FROM ventas ORDER BY consecutivo").query(Integer.class).list())
+                .containsExactlyElementsOf(java.util.stream.IntStream.rangeClosed(1, siguiente).boxed().toList());
     }
 
     private MockHttpSession iniciarSesion(String usuario, Rol rol) throws Exception {
@@ -1042,6 +1204,22 @@ class CajaVentasIT {
 
     private long crearCategoria() {
         return jdbc.sql("INSERT INTO categorias (nombre) VALUES ('Papelería') RETURNING id").query(Long.class).single();
+    }
+
+    private long productoDeReporte(String codigo, String nombre, int stock, Integer minimo, boolean activo) {
+        return jdbc.sql("""
+                INSERT INTO productos (codigo_barras, nombre, categoria_id, unidad, tarifa_iva, precio_venta,
+                                       stock, costo, stock_minimo, activo)
+                VALUES (?, ?, (SELECT id FROM categorias), 'UNIDAD', '19', 1000, ?, 600, ?, ?) RETURNING id
+                """).param(codigo).param(nombre).param(stock).param(minimo).param(activo).query(Long.class).single();
+    }
+
+    private byte[] exportarProductosVendidos(MockHttpSession sesion, String formato) throws Exception {
+        LocalDate hoy = LocalDate.now();
+        return api.perform(get("/api/reporte/exportar").session(sesion).param("reporte", "productos-mas-vendidos")
+                        .param("formato", formato)
+                        .param("desde", hoy.minusDays(1).toString()).param("hasta", hoy.plusDays(1).toString()))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();
     }
 
     private long crearProveedorCompra() {

@@ -26,7 +26,7 @@ Los docs ya reflejan las decisiones; el código todavía no. Hacer en este orden
 3. **Precios y bodeguero (RN-48, RN-17, RN-44).** Migración `V3`. `BODEGUERO` crea productos solo inactivos y sin precio; los endpoints de precio y de activar un producto son solo `ADMIN`. Quitar la exposición de DELETE de productos (RN-17). Prueba de matriz rol × endpoint con `spring-security-test`.
 4. **Anulación (RN-47).** Implementada y verificada en integración. Solo se anula mientras la caja de la venta está abierta y el efectivo esperado excluye las ventas anuladas.
 5. **Conteo físico (RN-46).** Implementada con `V4` y sesiones persistentes. D-7 se resolvió usando el stock de cada captura para calcular el ajuste.
-6. **Pruebas.** Ver sección Pruebas.
+6. **Pruebas de aceptación.** Cobertura del backend y tablas para IVA, costo promedio y consecutivo con rollback. Ver la matriz de `docs/07` para el alcance de las pruebas y las verificaciones del frontend.
 
 ## Qué falta por desarrollar
 

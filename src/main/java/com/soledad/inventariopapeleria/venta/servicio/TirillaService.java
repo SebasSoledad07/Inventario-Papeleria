@@ -1,6 +1,6 @@
 package com.soledad.inventariopapeleria.venta.servicio;
 
-import com.soledad.inventariopapeleria.venta.api.VentaDto;
+import com.soledad.inventariopapeleria.compartido.Pesos;
 import com.soledad.inventariopapeleria.venta.repositorio.DetalleVentaRepository;
 import com.soledad.inventariopapeleria.venta.repositorio.PagoVentaRepository;
 import com.soledad.inventariopapeleria.venta.repositorio.VentaRepository;
@@ -42,17 +42,17 @@ public class TirillaService {
         sb.append("<hr/>");
         for (var d : detalles) {
             sb.append(d.getProducto().getNombre()).append(" x").append(d.getCantidad())
-                    .append(" ").append(d.getTotalLinea()).append("<br/>");
+                    .append(" ").append(Pesos.formatear(d.getTotalLinea())).append("<br/>");
         }
         sb.append("<hr/>");
-        sb.append("Subtotal: ").append(venta.getSubtotal()).append("<br/>");
-        sb.append("Descuento: ").append(venta.getDescuentoTotal()).append("<br/>");
-        sb.append("IVA: ").append(venta.getIvaTotal()).append("<br/>");
-        sb.append("TOTAL: ").append(venta.getTotal()).append("<br/>");
-        sb.append("Cambio: ").append(venta.getCambio()).append("<br/>");
+        sb.append("Subtotal: ").append(Pesos.formatear(venta.getSubtotal())).append("<br/>");
+        sb.append("Descuento: ").append(Pesos.formatear(venta.getDescuentoTotal())).append("<br/>");
+        sb.append("IVA: ").append(Pesos.formatear(venta.getIvaTotal())).append("<br/>");
+        sb.append("TOTAL: ").append(Pesos.formatear(venta.getTotal())).append("<br/>");
+        sb.append("Cambio: ").append(Pesos.formatear(venta.getCambio())).append("<br/>");
         sb.append("<hr/>");
         for (var p : pagos) {
-            sb.append(p.getMedio()).append(": ").append(p.getValor()).append("<br/>");
+            sb.append(p.getMedio()).append(": ").append(Pesos.formatear(p.getValor())).append("<br/>");
         }
         sb.append("</body></html>");
         return sb.toString();

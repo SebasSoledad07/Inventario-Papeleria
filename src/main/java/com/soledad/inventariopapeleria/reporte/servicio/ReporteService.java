@@ -25,6 +25,7 @@ public class ReporteService {
                 SELECT e.codigo_barras, e.nombre, c.nombre AS categoria, pr.razon_social AS proveedor,
                        e.stock, e.stock_minimo, e.estado, e.sugerido_comprar
                 FROM v_estado_stock e
+                JOIN productos p ON p.id = e.producto_id AND p.activo
                 LEFT JOIN categorias  c  ON c.id  = e.categoria_id
                 LEFT JOIN proveedores pr ON pr.id = e.proveedor_id
                 WHERE e.estado IN ('AGOTADO', 'STOCK_BAJO')
@@ -46,9 +47,11 @@ public class ReporteService {
 
     public List<Map<String, Object>> porAgotarse() {
         return jdbc.sql("""
-                SELECT codigo_barras, nombre, stock, stock_minimo, promedio_diario, dias_inventario, sugerido_comprar
-                FROM v_estado_stock
-                WHERE estado = 'POR_AGOTARSE'
+                SELECT e.codigo_barras, e.nombre, e.stock, e.stock_minimo, e.promedio_diario, e.dias_inventario,
+                       e.sugerido_comprar
+                FROM v_estado_stock e
+                JOIN productos p ON p.id = e.producto_id AND p.activo
+                WHERE e.estado = 'POR_AGOTARSE'
                 ORDER BY dias_inventario
                 """).query(this::mapRow).list();
     }

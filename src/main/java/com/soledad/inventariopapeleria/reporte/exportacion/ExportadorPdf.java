@@ -24,8 +24,8 @@ public class ExportadorPdf {
                     table.addCell(new PdfPCell(new Paragraph(key)));
                 }
                 for (Map<String, Object> fila : filas) {
-                    for (Object val : fila.values()) {
-                        table.addCell(val == null ? "" : val.toString());
+                    for (String columna : first.keySet()) {
+                        table.addCell(FormatoExportacion.valor(columna, fila.get(columna)));
                     }
                 }
                 doc.add(table);

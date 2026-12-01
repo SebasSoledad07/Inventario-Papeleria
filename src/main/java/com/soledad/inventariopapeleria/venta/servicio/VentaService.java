@@ -35,6 +35,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.AuthenticationException;
@@ -210,6 +211,7 @@ public class VentaService {
             }
         }
 
+        Map<Long, Long> unidadesPorProducto = new TreeMap<>();
         for (LineaPreparada l : lineas) {
             if (l.producto.getUnidad() == Unidad.SERVICIO) {
                 continue;
@@ -218,6 +220,7 @@ public class VentaService {
                 throw new ErrorNegocio("Stock insuficiente para '" + l.producto.getNombre()
                         + "'. Disponible: " + l.producto.getStock() + ", solicitado: " + l.cantidad + ".");
             }
+            unidadesPorProducto.merge(l.producto.getId(), (long) l.cantidad, Long::sum);
         }
 
         Integer consecutivo = consecutivoService.siguienteVenta();
@@ -256,11 +259,12 @@ public class VentaService {
         }
 
         String referencia = "Venta #" + consecutivo;
-        for (LineaPreparada l : lineas) {
-            if (l.producto.getUnidad() == Unidad.SERVICIO) {
-                continue;
+        // RN-37: un movimiento por producto, incluso si llegó en varias líneas.
+        for (var salida : unidadesPorProducto.entrySet()) {
+            if (salida.getValue() > Integer.MAX_VALUE) {
+                throw new ErrorNegocio("La cantidad supera el stock máximo de un producto.");
             }
-            inventario.descontar(l.producto.getId(), l.cantidad, referencia, actorId);
+            inventario.descontar(salida.getKey(), salida.getValue().intValue(), referencia, actorId);
         }
 
         auditoria.registrar(actorId, "CONFIRMAR_VENTA", "Venta #" + consecutivo + ", total " + total);

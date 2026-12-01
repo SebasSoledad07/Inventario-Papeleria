@@ -11,12 +11,11 @@ import java.util.Locale;
  */
 public final class Pesos {
 
-    private static final NumberFormat FORMATO_COP =
-            NumberFormat.getCurrencyInstance(Locale.forLanguageTag("es-CO"));
-
-    static {
-        FORMATO_COP.setMaximumFractionDigits(0);
-    }
+    private static final ThreadLocal<NumberFormat> FORMATO_COP = ThreadLocal.withInitial(() -> {
+        NumberFormat formato = NumberFormat.getCurrencyInstance(Locale.forLanguageTag("es-CO"));
+        formato.setMaximumFractionDigits(0);
+        return formato;
+    });
 
     private Pesos() {
     }
@@ -28,12 +27,12 @@ public final class Pesos {
 
     /** Formato colombiano, ej. $ 4.500 (RN-03). */
     public static String formatear(BigDecimal valor) {
-        return FORMATO_COP.format(valor);
+        return FORMATO_COP.get().format(valor).replace('\u00a0', ' ');
     }
 
     /** Formato colombiano a partir del valor redondeado (RN-03). */
     public static String formatear(long valor) {
-        return FORMATO_COP.format(valor);
+        return formatear(BigDecimal.valueOf(valor));
     }
 
 }
