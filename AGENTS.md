@@ -24,7 +24,7 @@ Los docs ya reflejan las decisiones; el código todavía no. Hacer en este orden
 1. **Seguridad (RN-49).** Hoy CSRF está desactivado. Activar `CookieCsrfTokenRepository` (cookie `XSRF-TOKEN` legible por el cliente), cookie de sesión `HttpOnly` + `Secure` en producción + `SameSite=Lax`, y CORS con orígenes desde variable de entorno (`CORS_ORIGENES`). Swagger y `/v3/api-docs` solo en el perfil `dev`. Prueba: un POST sin token CSRF devuelve 403.
 2. **Stock inicial (RN-20).** `ProductoService.crear` deja de asignar `stockInicial`. Publica `ProductoCreado` y `StockInicialListener` (en `inventario`) llama a `InventarioService` para registrar `STOCK_INICIAL`. `Producto.stock` mapeado con `insertable=false, updatable=false`. Agregar las reglas 4 y 5 de ArchUnit (ver `docs/04`).
 3. **Precios y bodeguero (RN-48, RN-17, RN-44).** Migración `V3`. `BODEGUERO` crea productos solo inactivos y sin precio; los endpoints de precio y de activar un producto son solo `ADMIN`. Quitar la exposición de DELETE de productos (RN-17). Prueba de matriz rol × endpoint con `spring-security-test`.
-4. **Anulación (RN-47).** `VentaService.anular` rechaza si la caja no está `ABIERTA`. `efectivo_esperado` excluye `ANULADA`. Quitar los marcadores `// PENDIENTE-DECISION-2`.
+4. **Anulación (RN-47).** Implementada y verificada en integración. Solo se anula mientras la caja de la venta está abierta y el efectivo esperado excluye las ventas anuladas.
 5. **Conteo físico (RN-46).** Migración `V4` y refactor de `ConteoFisicoService` a sesiones en servidor. Antes de programar el cálculo de diferencias, resolver D-7.
 6. **Pruebas.** Ver sección Pruebas.
 

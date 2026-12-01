@@ -4,7 +4,7 @@ Vacíos que se detectaron al revisar el documento original. Cada uno trae una **
 
 Cuando una decisión se confirme, se convierte en una regla `RN-xx` en [02-reglas-de-negocio.md](02-reglas-de-negocio.md) y se borra de aquí. Los números D-n no se reutilizan.
 
-**Ya resueltas:** D-2 → RN-47 (anulación solo con caja abierta), D-3 → RN-46 (conteo físico en el servidor). Al resolver D-2 se debe quitar el marcador `// PENDIENTE-DECISION-2` del código.
+**Ya resueltas:** D-2 → RN-47 (anulación solo con caja abierta), D-3 → RN-46 (conteo físico en el servidor).
 
 ## D-1. Prorrateo del descuento sobre el total
 

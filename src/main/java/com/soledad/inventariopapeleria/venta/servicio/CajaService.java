@@ -103,6 +103,7 @@ public class CajaService {
         BigDecimal esperado = caja.getBaseEfectivo();
         BigDecimal totalCambio = BigDecimal.ZERO;
         for (var venta : ventaRepository.findByCajaId(caja.getId())) {
+            // RN-41, RN-47: una venta anulada no aporta efectivo ni cambio al cuadre.
             if (!"CONFIRMADA".equals(venta.getEstado())) {
                 continue;
             }

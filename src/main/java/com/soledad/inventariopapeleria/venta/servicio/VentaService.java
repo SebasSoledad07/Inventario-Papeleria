@@ -303,7 +303,7 @@ public class VentaService {
         if ("ANULADA".equals(venta.getEstado())) {
             throw new ErrorNegocio("La venta ya esta anulada.");
         }
-        // PENDIENTE-DECISION-2: solo se anula si la caja esta abierta
+        // RN-47: solo se puede anular mientras la caja original esté abierta.
         if (!"ABIERTA".equals(caja.getEstado())) {
             throw new ErrorNegocio("No se puede anular una venta cuya caja ya esta cerrada.");
         }

@@ -582,6 +582,48 @@ class CajaVentasIT {
     }
 
     @Test
+    void cajaCerradaRechazaLaAnulacionSinCambiarLaVentaNiElStock_RN47() throws Exception {
+        var cajero = iniciarSesion("caja", Rol.CAJERO);
+        var admin = iniciarSesion("admin", Rol.ADMIN);
+        long producto = crearProducto(1);
+        abrirCaja(cajero);
+        confirmar(cajero, venta(producto, 1, 1_000)).andExpect(status().isOk());
+        long ventaId = jdbc.sql("SELECT id FROM ventas").query(Long.class).single();
+        long cajaId = jdbc.sql("SELECT id FROM cajas").query(Long.class).single();
+        cerrarCaja(cajero, cajaId, 11_000).andExpect(status().isOk())
+                .andExpect(jsonPath("$.estado").value("CERRADA"));
+
+        anular(admin, ventaId).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.mensaje", containsString("caja ya esta cerrada")));
+
+        assertThat(entero("SELECT count(*) FROM ventas WHERE estado = 'CONFIRMADA' AND motivo_anulacion IS NULL"))
+                .isEqualTo(1);
+        assertThat(stock(producto)).isZero();
+        assertThat(entero("SELECT count(*) FROM movimientos_inventario WHERE tipo = 'DEVOLUCION_VENTA'")).isZero();
+        assertThat(entero("SELECT count(*) FROM auditoria WHERE accion = 'ANULAR_VENTA'")).isZero();
+    }
+
+    @Test
+    void efectivoEsperadoExcluyeElPagoYElCambioDeLaVentaAnulada_RN41_RN47() throws Exception {
+        var cajero = iniciarSesion("caja", Rol.CAJERO);
+        var admin = iniciarSesion("admin", Rol.ADMIN);
+        long producto = crearProducto(3);
+        abrirCaja(cajero);
+        long cajaId = jdbc.sql("SELECT id FROM cajas").query(Long.class).single();
+        confirmar(cajero, venta(producto, 1, 1_500)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.cambio").value(500));
+        confirmar(cajero, venta(producto, 2, 3_500)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.cambio").value(1_500));
+        long ventaId = jdbc.sql("SELECT id FROM ventas WHERE consecutivo = 2").query(Long.class).single();
+        anular(admin, ventaId).andExpect(status().isOk()).andExpect(jsonPath("$.estado").value("ANULADA"));
+
+        // La base es 10.000 y el único ingreso neto es 1.000 de la venta confirmada.
+        cerrarCaja(cajero, cajaId, 10_900).andExpect(status().isOk())
+                .andExpect(jsonPath("$.diferencia").value(-100));
+        assertThat(entero("SELECT efectivo_contado - diferencia FROM cajas")).isEqualTo(11_000);
+    }
+
+    @Test
     void cajaCerradaRechazaLaConfirmacion_RN42() throws Exception {
         var cajero = iniciarSesion("caja", Rol.CAJERO);
         long producto = crearProducto(1);
