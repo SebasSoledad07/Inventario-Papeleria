@@ -13,6 +13,8 @@ import jakarta.persistence.Table;
 import java.math.BigDecimal;
 import java.time.Instant;
 import org.hibernate.annotations.DynamicUpdate;
+import org.hibernate.annotations.Generated;
+import org.hibernate.generator.EventType;
 
 /**
  * Producto. El stock solo lo modifica el modulo inventario (RN-20).
@@ -57,7 +59,8 @@ public class Producto {
     @Column(nullable = false)
     private BigDecimal costo;
 
-    @Column(nullable = false)
+    @Generated(event = EventType.INSERT)
+    @Column(nullable = false, insertable = false, updatable = false)
     private Integer stock;
 
     @Column(name = "stock_minimo")
@@ -93,7 +96,6 @@ public class Producto {
     public BigDecimal getCosto() { return costo; }
     public void setCosto(BigDecimal costo) { this.costo = costo; }
     public Integer getStock() { return stock; }
-    public void setStock(Integer stock) { this.stock = stock; }
     public Integer getStockMinimo() { return stockMinimo; }
     public void setStockMinimo(Integer stockMinimo) { this.stockMinimo = stockMinimo; }
     public boolean isActivo() { return activo; }

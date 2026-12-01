@@ -3,6 +3,7 @@ package com.soledad.inventariopapeleria.unitarias.inventario;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -17,13 +18,11 @@ import com.soledad.inventariopapeleria.inventario.api.CompraRequest;
 import com.soledad.inventariopapeleria.inventario.api.DetalleCompraRequest;
 import com.soledad.inventariopapeleria.inventario.dominio.Compra;
 import com.soledad.inventariopapeleria.inventario.dominio.DetalleCompra;
-import com.soledad.inventariopapeleria.inventario.dominio.MovimientoInventario;
-import com.soledad.inventariopapeleria.inventario.dominio.TipoMovimiento;
 import com.soledad.inventariopapeleria.inventario.repositorio.CompraRepository;
 import com.soledad.inventariopapeleria.inventario.repositorio.DetalleCompraRepository;
-import com.soledad.inventariopapeleria.inventario.repositorio.MovimientoInventarioRepository;
 import com.soledad.inventariopapeleria.inventario.repositorio.StockRepository;
 import com.soledad.inventariopapeleria.inventario.servicio.CompraService;
+import com.soledad.inventariopapeleria.inventario.servicio.InventarioService;
 import com.soledad.inventariopapeleria.producto.dominio.Producto;
 import com.soledad.inventariopapeleria.proveedor.dominio.Proveedor;
 import com.soledad.inventariopapeleria.proveedor.repositorio.ProveedorRepository;
@@ -32,7 +31,6 @@ import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -48,21 +46,17 @@ class CompraServiceTest {
     @Mock private DetalleCompraRepository detalleRepository;
     @Mock private ProveedorRepository proveedorRepository;
     @Mock private StockRepository stockRepository;
-    @Mock private MovimientoInventarioRepository movimientoRepository;
+    @Mock private InventarioService inventario;
     @Mock private AuditoriaService auditoria;
 
     @InjectMocks private CompraService servicio;
 
     @Test
-    void registraCompraActualizaCostoPromedioYGeneraMovimiento() {
+    void registraCompraYDelegaLaEntradaDeInventario_RN20() {
         Proveedor proveedor = new Proveedor();
         proveedor.setRazonSocial("Distribuidora escolar");
         Producto producto = spy(new Producto());
         when(producto.getId()).thenReturn(1L);
-        producto.setStock(10);
-        producto.setCosto(new BigDecimal("1000"));
-
-        // stock 10 a costo 1000; entran 5 a 1200 -> (10*1000 + 5*1200)/15 = 1066.66 -> 1067 (RN-23)
         when(proveedorRepository.findById(1L)).thenReturn(Optional.of(proveedor));
         when(compraRepository.existsByProveedorIdAndNumeroFactura(any(), anyString())).thenReturn(false);
         when(stockRepository.bloquearPorIds(List.of(1L))).thenReturn(List.of(producto));
@@ -72,15 +66,8 @@ class CompraServiceTest {
         CompraDto dto = servicio.registrar(new CompraRequest(1L, "F-001", null,
                 List.of(new DetalleCompraRequest(1L, 5, new BigDecimal("1200")))), 42L);
 
-        assertThat(producto.getStock()).isEqualTo(15);
-        assertThat(producto.getCosto()).isEqualByComparingTo("1067");
-
-        ArgumentCaptor<MovimientoInventario> movCaptor = ArgumentCaptor.forClass(MovimientoInventario.class);
-        verify(movimientoRepository).save(movCaptor.capture());
-        assertThat(movCaptor.getValue().getTipo()).isEqualTo(TipoMovimiento.ENTRADA_COMPRA);
-        assertThat(movCaptor.getValue().getCantidad()).isEqualTo(5);
-        assertThat(movCaptor.getValue().getStockResultante()).isEqualTo(15);
-        assertThat(movCaptor.getValue().getReferencia()).contains("F-001");
+        verify(inventario).registrarEntradaCompra(producto, 5, new BigDecimal("1200"),
+                "Compra factura F-001", 42L);
 
         assertThat(dto.detalle()).hasSize(1);
         assertThat(dto.detalle().get(0).costoUnitario()).isEqualByComparingTo("1200");
@@ -114,7 +101,7 @@ class CompraServiceTest {
                 .isInstanceOf(RecursoNoEncontrado.class)
                 .hasMessageContaining("No existe el producto");
         verify(compraRepository, never()).save(any());
-        verify(movimientoRepository, never()).save(any());
+        verify(inventario, never()).registrarEntradaCompra(any(), anyInt(), any(), any(), any());
     }
 
     @Test

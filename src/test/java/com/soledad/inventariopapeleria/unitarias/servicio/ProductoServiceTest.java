@@ -13,6 +13,7 @@ import com.soledad.inventariopapeleria.producto.api.ProductoRequest;
 import com.soledad.inventariopapeleria.producto.dominio.Categoria;
 import com.soledad.inventariopapeleria.producto.dominio.HistorialPrecios;
 import com.soledad.inventariopapeleria.producto.dominio.Producto;
+import com.soledad.inventariopapeleria.producto.dominio.ProductoCreado;
 import com.soledad.inventariopapeleria.producto.dominio.TarifaIva;
 import com.soledad.inventariopapeleria.producto.dominio.Unidad;
 import com.soledad.inventariopapeleria.producto.repositorio.CategoriaRepository;
@@ -28,6 +29,8 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.test.util.ReflectionTestUtils;
 
 @ExtendWith(MockitoExtension.class)
 class ProductoServiceTest {
@@ -37,6 +40,7 @@ class ProductoServiceTest {
     @Mock private ProveedorRepository proveedorRepository;
     @Mock private HistorialPreciosRepository historialRepository;
     @Mock private AuditoriaService auditoria;
+    @Mock private ApplicationEventPublisher eventos;
 
     @InjectMocks private ProductoService servicio;
 
@@ -46,7 +50,13 @@ class ProductoServiceTest {
         c.setNombre("Utiles");
         when(categoriaRepository.findById(1L)).thenReturn(Optional.of(c));
         when(productoRepository.existsByCodigoBarras(any(String.class))).thenReturn(false);
-        when(productoRepository.save(any(Producto.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(productoRepository.save(any(Producto.class))).thenAnswer(inv -> {
+            Producto producto = inv.getArgument(0);
+            assertThat(producto.getStock()).isNull();
+            ReflectionTestUtils.setField(producto, "id", 12L);
+            ReflectionTestUtils.setField(producto, "stock", 0);
+            return producto;
+        });
 
         var req = new ProductoRequest(null, "Lapiz", "Faber", 1L, null,
                 Unidad.UNIDAD.name(), TarifaIva.IVA_19.valor(),
@@ -56,6 +66,7 @@ class ProductoServiceTest {
         assertThat(dto.codigoBarras()).isNotNull();
         assertThat(dto.codigoBarras().length()).isEqualTo(13);
         assertThat(dto.codigoBarras()).startsWith("2");
+        verify(eventos).publishEvent(new ProductoCreado(12L, 10, 1L));
     }
 
     @Test
@@ -141,7 +152,7 @@ class ProductoServiceTest {
         p.setNombre("Lapiz");
         p.setPrecioVenta(new BigDecimal("1000"));
         p.setCosto(new BigDecimal("700"));
-        p.setStock(10);
+        ReflectionTestUtils.setField(p, "stock", 10);
         p.setStockMinimo(5);
         p.setActivo(true);
         p.setUnidad(Unidad.UNIDAD);

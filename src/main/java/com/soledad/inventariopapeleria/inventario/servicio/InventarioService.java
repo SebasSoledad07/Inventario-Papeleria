@@ -8,25 +8,24 @@ import com.soledad.inventariopapeleria.inventario.dominio.MovimientoInventario;
 import com.soledad.inventariopapeleria.inventario.dominio.TipoMovimiento;
 import com.soledad.inventariopapeleria.inventario.repositorio.MovimientoInventarioRepository;
 import com.soledad.inventariopapeleria.inventario.repositorio.StockRepository;
-import com.soledad.inventariopapeleria.producto.api.ProductoDto;
-import com.soledad.inventariopapeleria.producto.api.ProductoRequest;
 import com.soledad.inventariopapeleria.producto.dominio.Producto;
 import com.soledad.inventariopapeleria.producto.dominio.Unidad;
 import com.soledad.inventariopapeleria.producto.repositorio.ProductoRepository;
-import com.soledad.inventariopapeleria.producto.servicio.ProductoService;
 import com.soledad.inventariopapeleria.usuario.dominio.Usuario;
 import com.soledad.inventariopapeleria.usuario.repositorio.UsuarioRepository;
+import jakarta.persistence.EntityManager;
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
  * Unica puerta para cambiar stock (RN-20). Todo cambio genera kardex.
- * Garantiza RN-19 (stock no negativo) via UPDATE ... WHERE stock >= :cantidad
- * o actualizacion directa controlada.
+ * El descuento usa una actualización condicionada al saldo disponible (RN-19).
  */
 @Service
 public class InventarioService {
@@ -36,41 +35,50 @@ public class InventarioService {
     private final MovimientoInventarioRepository movimientoRepository;
     private final UsuarioRepository usuarioRepository;
     private final AuditoriaService auditoria;
-    private final ProductoService catalogo;
+    private final EntityManager entidades;
 
     public InventarioService(StockRepository stockRepository,
                              ProductoRepository productoRepository,
                              MovimientoInventarioRepository movimientoRepository,
                              UsuarioRepository usuarioRepository,
                              AuditoriaService auditoria,
-                             ProductoService catalogo) {
+                             EntityManager entidades) {
         this.stockRepository = stockRepository;
         this.productoRepository = productoRepository;
         this.movimientoRepository = movimientoRepository;
         this.usuarioRepository = usuarioRepository;
         this.auditoria = auditoria;
-        this.catalogo = catalogo;
+        this.entidades = entidades;
     }
 
-    /** Da de alta el producto y registra sus existencias iniciales en la misma transacción (RN-20, RN-21). */
-    @Transactional
-    public ProductoDto darDeAltaProducto(ProductoRequest solicitud, Long usuarioId, boolean esAdmin) {
-        int inicial = solicitud.stockInicial() == null ? 0 : solicitud.stockInicial();
-        if (inicial < 0) {
+    /** Registra el saldo inicial dentro de la transacción del alta (RN-20, RN-21). */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void registrarStockInicial(Long productoId, int cantidad, Long usuarioId) {
+        if (cantidad < 0) {
             throw new ErrorNegocio("El stock inicial no puede ser negativo.");
         }
-        ProductoDto creado = catalogo.crear(solicitud, usuarioId, esAdmin);
-        if (inicial == 0) {
-            return creado;
+        if (cantidad == 0) {
+            return;
         }
-        Producto producto = productoRepository.findById(creado.id()).orElseThrow();
+        Producto producto = buscarProducto(productoId);
         if (producto.getUnidad() == Unidad.SERVICIO) {
             throw new ErrorNegocio("Los servicios no manejan stock."); // RN-24
         }
-        producto.setStock(inicial);
-        registrarMovimiento(producto, TipoMovimiento.STOCK_INICIAL, inicial,
+        incrementarYActualizarSaldo(productoId, cantidad);
+        registrarMovimiento(producto, TipoMovimiento.STOCK_INICIAL, cantidad,
                 "Alta de producto " + producto.getCodigoBarras(), null, usuarioId);
-        return ProductoDto.desde(producto);
+    }
+
+    /** Aplica una línea de compra con el producto bloqueado en la transacción de la compra (RN-20, RN-23). */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void registrarEntradaCompra(Producto producto, int cantidad, BigDecimal costoUnitario, String referencia,
+                                       Long usuarioId) {
+        BigDecimal costoPromedio = CalculadoraCostoPromedio.calcular(
+                producto.getStock(), producto.getCosto(), cantidad, costoUnitario);
+        incrementarYActualizarSaldo(producto.getId(), cantidad);
+        producto.setCosto(costoPromedio);
+        producto.setActualizadoEn(Instant.now());
+        registrarMovimiento(producto, TipoMovimiento.ENTRADA_COMPRA, cantidad, referencia, null, usuarioId);
     }
 
     @Transactional
@@ -79,13 +87,11 @@ public class InventarioService {
             throw new ErrorNegocio("La cantidad a descontar debe ser mayor a cero.");
         }
         int filas = stockRepository.descontarStock(productoId, cantidad);
+        Producto actualizado = recargarProducto(productoId);
         if (filas == 0) {
-            Producto p = productoRepository.findById(productoId)
-                    .orElseThrow(() -> new RecursoNoEncontrado("No existe el producto con id " + productoId + "."));
-            throw new ErrorNegocio("Stock insuficiente para el producto '" + p.getNombre()
-                    + "'. Disponible: " + p.getStock() + ", solicitado: " + cantidad + ".");
+            throw new ErrorNegocio("Stock insuficiente para el producto '" + actualizado.getNombre()
+                    + "'. Disponible: " + actualizado.getStock() + ", solicitado: " + cantidad + ".");
         }
-        Producto actualizado = productoRepository.findById(productoId).orElseThrow();
         registrarMovimiento(actualizado, TipoMovimiento.SALIDA_VENTA, cantidad, referencia, null, usuarioId);
         auditoria.registrar(usuarioId, "DESCONTAR_STOCK", "Producto id " + productoId + ", cant " + cantidad);
     }
@@ -95,8 +101,7 @@ public class InventarioService {
         if (cantidad <= 0) {
             throw new ErrorNegocio("La cantidad a devolver debe ser mayor a cero.");
         }
-        stockRepository.incrementarStock(productoId, cantidad);
-        Producto actualizado = productoRepository.findById(productoId).orElseThrow();
+        Producto actualizado = incrementarYActualizarSaldo(productoId, cantidad);
         registrarMovimiento(actualizado, TipoMovimiento.DEVOLUCION_VENTA, cantidad, referencia, null, usuarioId);
         auditoria.registrar(usuarioId, "DEVOLVER_STOCK", "Producto id " + productoId + ", cant " + cantidad);
     }
@@ -109,8 +114,7 @@ public class InventarioService {
         if (motivo == null || motivo.isBlank()) {
             throw new ErrorNegocio("El motivo es obligatorio para el ajuste de inventario.");
         }
-        stockRepository.incrementarStock(productoId, cantidad);
-        Producto actualizado = productoRepository.findById(productoId).orElseThrow();
+        Producto actualizado = incrementarYActualizarSaldo(productoId, cantidad);
         registrarMovimiento(actualizado, TipoMovimiento.AJUSTE_POSITIVO, cantidad, null, motivo, usuarioId);
         auditoria.registrar(usuarioId, "AJUSTE_POSITIVO", "Producto id " + productoId + ", cant " + cantidad + ", motivo: " + motivo);
     }
@@ -124,11 +128,10 @@ public class InventarioService {
             throw new ErrorNegocio("El motivo es obligatorio para el ajuste de inventario.");
         }
         int filas = stockRepository.descontarStock(productoId, cantidad);
+        Producto actualizado = recargarProducto(productoId);
         if (filas == 0) {
-            Producto p = productoRepository.findById(productoId).orElseThrow();
-            throw new ErrorNegocio("Stock insuficiente para el ajuste. Disponible: " + p.getStock() + ".");
+            throw new ErrorNegocio("Stock insuficiente para el ajuste. Disponible: " + actualizado.getStock() + ".");
         }
-        Producto actualizado = productoRepository.findById(productoId).orElseThrow();
         registrarMovimiento(actualizado, TipoMovimiento.AJUSTE_NEGATIVO, cantidad, null, motivo, usuarioId);
         auditoria.registrar(usuarioId, "AJUSTE_NEGATIVO", "Producto id " + productoId + ", cant " + cantidad + ", motivo: " + motivo);
     }
@@ -136,13 +139,31 @@ public class InventarioService {
     /** Kardex de un producto (RF-17): todos sus movimientos, del mas antiguo al mas reciente. */
     @Transactional(readOnly = true)
     public List<MovimientoDto> consultarKardex(Long productoId) {
-        productoRepository.findById(productoId)
-                .orElseThrow(() -> new RecursoNoEncontrado("No existe el producto con id " + productoId + "."));
+        buscarProducto(productoId);
         List<MovimientoInventario> movimientos = movimientoRepository.findByProductoIdOrderByFechaAsc(productoId);
         Map<Long, String> nombres = nombresUsuarios(movimientos);
         return movimientos.stream()
                 .map(movimiento -> MovimientoDto.desde(movimiento, nombres.get(movimiento.getUsuarioId())))
                 .toList();
+    }
+
+    private Producto incrementarYActualizarSaldo(Long productoId, int cantidad) {
+        if (stockRepository.incrementarStock(productoId, cantidad) == 0) {
+            throw new RecursoNoEncontrado("No existe el producto con id " + productoId + ".");
+        }
+        return recargarProducto(productoId);
+    }
+
+    private Producto buscarProducto(Long productoId) {
+        return productoRepository.findById(productoId)
+                .orElseThrow(() -> new RecursoNoEncontrado("No existe el producto con id " + productoId + "."));
+    }
+
+    private Producto recargarProducto(Long productoId) {
+        Producto producto = buscarProducto(productoId);
+        // El SQL de stock no actualiza la entidad que ya está en el contexto de persistencia.
+        entidades.refresh(producto);
+        return producto;
     }
 
     private Map<Long, String> nombresUsuarios(List<MovimientoInventario> movimientos) {

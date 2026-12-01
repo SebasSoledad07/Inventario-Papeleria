@@ -8,11 +8,8 @@ import com.soledad.inventariopapeleria.inventario.api.CompraRequest;
 import com.soledad.inventariopapeleria.inventario.api.DetalleCompraRequest;
 import com.soledad.inventariopapeleria.inventario.dominio.Compra;
 import com.soledad.inventariopapeleria.inventario.dominio.DetalleCompra;
-import com.soledad.inventariopapeleria.inventario.dominio.MovimientoInventario;
-import com.soledad.inventariopapeleria.inventario.dominio.TipoMovimiento;
 import com.soledad.inventariopapeleria.inventario.repositorio.CompraRepository;
 import com.soledad.inventariopapeleria.inventario.repositorio.DetalleCompraRepository;
-import com.soledad.inventariopapeleria.inventario.repositorio.MovimientoInventarioRepository;
 import com.soledad.inventariopapeleria.inventario.repositorio.StockRepository;
 import com.soledad.inventariopapeleria.producto.dominio.Producto;
 import com.soledad.inventariopapeleria.proveedor.dominio.Proveedor;
@@ -26,10 +23,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Entradas de mercancia (RF-14, RF-15). Junto a {@link InventarioService}
- * es la unica puerta que incrementa stock (RN-20): actualiza el costo
- * promedio ponderado (RN-23) y deja el kardex. Todo en una sola
- * transaccion (RNF-08).
+ * Registra compras y delega el stock, el costo promedio y el kárdex a
+ * {@link InventarioService} en la misma transacción (RN-20, RN-23, RNF-08).
  */
 @Service
 public class CompraService {
@@ -38,27 +33,27 @@ public class CompraService {
     private final DetalleCompraRepository detalleRepository;
     private final ProveedorRepository proveedorRepository;
     private final StockRepository stockRepository;
-    private final MovimientoInventarioRepository movimientoRepository;
+    private final InventarioService inventario;
     private final AuditoriaService auditoria;
 
     public CompraService(CompraRepository compraRepository,
                          DetalleCompraRepository detalleRepository,
                          ProveedorRepository proveedorRepository,
                          StockRepository stockRepository,
-                         MovimientoInventarioRepository movimientoRepository,
+                         InventarioService inventario,
                          AuditoriaService auditoria) {
         this.compraRepository = compraRepository;
         this.detalleRepository = detalleRepository;
         this.proveedorRepository = proveedorRepository;
         this.stockRepository = stockRepository;
-        this.movimientoRepository = movimientoRepository;
+        this.inventario = inventario;
         this.auditoria = auditoria;
     }
 
     /**
      * Registra una compra: incrementa el stock de cada linea, recalcula el
      * costo promedio y registra los movimientos {@code ENTRADA_COMPRA}.
-     * Si algo falla, no se guarda nada (atomics).
+     * Si algo falla, se revierte toda la compra.
      */
     @Transactional
     public CompraDto registrar(CompraRequest request, Long usuarioId) {
@@ -117,26 +112,9 @@ public class CompraService {
         }
     }
 
-    /**
-     * RN-20 y RN-23: incrementa el stock, recalcula el costo promedio
-     * ponderado con el stock y costo anteriores y registra el movimiento.
-     */
     private DetalleCompra aplicarEntrada(Compra compra, DetalleCompraRequest linea, Producto producto, Long usuarioId) {
-        int stockAnterior = producto.getStock();
-        producto.setStock(Math.addExact(stockAnterior, linea.cantidad()));
-        producto.setCosto(CalculadoraCostoPromedio.calcular(
-                stockAnterior, producto.getCosto(), linea.cantidad(), linea.costoUnitario()));
-        producto.setActualizadoEn(Instant.now());
-
-        MovimientoInventario movimiento = new MovimientoInventario();
-        movimiento.setProducto(producto);
-        movimiento.setTipo(TipoMovimiento.ENTRADA_COMPRA);
-        movimiento.setCantidad(linea.cantidad());
-        movimiento.setStockResultante(producto.getStock());
-        movimiento.setReferencia("Compra factura " + compra.getNumeroFactura());
-        movimiento.setUsuarioId(usuarioId);
-        movimiento.setFecha(Instant.now());
-        movimientoRepository.save(movimiento);
+        inventario.registrarEntradaCompra(producto, linea.cantidad(), linea.costoUnitario(),
+                "Compra factura " + compra.getNumeroFactura(), usuarioId);
 
         DetalleCompra detalle = new DetalleCompra();
         detalle.setCompra(compra);

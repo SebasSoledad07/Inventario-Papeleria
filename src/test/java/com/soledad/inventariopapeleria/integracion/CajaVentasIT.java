@@ -269,6 +269,40 @@ class CajaVentasIT {
         } finally {
             jdbc.sql("ALTER TABLE movimientos_inventario DROP CONSTRAINT prueba_rechazo_stock_inicial").update();
         }
+        darDeAlta(admin, categoriaId, "2000000000008", "UNIDAD", 4)
+                .andExpect(status().isOk()).andExpect(jsonPath("$.stock").value(4));
+        assertThat(entero("SELECT count(*) FROM movimientos_inventario WHERE tipo = 'STOCK_INICIAL'")).isEqualTo(1);
+    }
+
+    @Test
+    void revierteLaCompraCompletaSiFallaElSegundoMovimiento_RN20_RN23_RNF08() throws Exception {
+        var admin = iniciarSesion("admin", Rol.ADMIN);
+        long productoId = crearProducto(10);
+        long proveedorId = crearProveedorCompra();
+        var primera = lineaCompra(productoId, 10, 1000);
+        var segunda = lineaCompra(productoId, 10, 2000);
+
+        jdbc.sql("""
+                ALTER TABLE movimientos_inventario ADD CONSTRAINT prueba_rechazo_segunda_entrada
+                CHECK (tipo <> 'ENTRADA_COMPRA' OR stock_resultante < 30)
+                """).update();
+        try {
+            registrarCompra(admin, proveedorId, "F-001", primera, segunda)
+                    .andExpect(status().isInternalServerError());
+            assertThat(stock(productoId)).isEqualTo(10);
+            assertThat(entero("SELECT costo FROM productos")).isEqualTo(600);
+            assertThat(entero("SELECT count(*) FROM compras")).isZero();
+            assertThat(entero("SELECT count(*) FROM detalle_compra")).isZero();
+            assertThat(saldosDeCompras(productoId)).isEmpty();
+            assertThat(entero("SELECT count(*) FROM auditoria WHERE accion = 'REGISTRAR_COMPRA'")).isZero();
+        } finally {
+            jdbc.sql("ALTER TABLE movimientos_inventario DROP CONSTRAINT prueba_rechazo_segunda_entrada").update();
+        }
+
+        registrarCompra(admin, proveedorId, "F-001", primera, segunda).andExpect(status().isOk());
+        assertThat(stock(productoId)).isEqualTo(30);
+        assertThat(entero("SELECT costo FROM productos")).isEqualTo(1200);
+        assertThat(saldosDeCompras(productoId)).containsExactly(20, 30);
     }
 
     @Test

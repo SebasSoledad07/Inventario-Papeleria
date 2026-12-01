@@ -111,7 +111,7 @@ Las tres primeras ya existen. Las dos últimas se agregan para cerrar el hueco d
 4. Solo `inventario` puede depender de `StockRepository`.
 5. Los controladores no dependen de clases del paquete `dominio` como tipo de retorno ni de parámetro (las entidades no salen por la API).
 
-Además, la entidad `Producto` mapea la columna `stock` con `insertable = false, updatable = false`: JPA nunca escribe stock.
+La entidad `Producto` mapea la columna `stock` con `insertable = false, updatable = false`. PostgreSQL asigna el cero inicial y `InventarioService` usa las actualizaciones de `StockRepository` para registrar cambios de stock y su kárdex en la misma transacción, incluidas las compras.
 
 ## Stock inicial (RN-20)
 
@@ -122,7 +122,7 @@ Al crear un producto con stock inicial, `ProductoService.crear` **no escribe el 
 | Regla | Clase | Cómo se cumple |
 |---|---|---|
 | RN-19 stock no negativo | `StockRepository` | `UPDATE ... WHERE stock >= :cantidad`, más el `CHECK` de la BD |
-| RN-20 kárdex siempre | `InventarioService` | Único método que cambia stock y registra el movimiento, incluido `STOCK_INICIAL` |
+| RN-20 kárdex siempre | `InventarioService` | Centraliza los cambios de stock y registra los movimientos, incluido `STOCK_INICIAL` |
 | RN-31 consecutivo sin saltos | `ConsecutivoService` | `UPDATE ... RETURNING` dentro de la transacción de la venta |
 | RN-37 venta atómica | `VentaService.confirmar()` | Un solo `@Transactional`: consecutivo, detalles, pagos, descuento de stock |
 | RN-47 anulación solo con caja abierta | `VentaService.anular()` | Rechaza con error de negocio si la caja de la venta está `CERRADA` |

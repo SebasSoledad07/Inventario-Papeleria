@@ -9,6 +9,7 @@ import com.soledad.inventariopapeleria.producto.api.ProductoDto;
 import com.soledad.inventariopapeleria.producto.api.ProductoRequest;
 import com.soledad.inventariopapeleria.producto.dominio.HistorialPrecios;
 import com.soledad.inventariopapeleria.producto.dominio.Producto;
+import com.soledad.inventariopapeleria.producto.dominio.ProductoCreado;
 import com.soledad.inventariopapeleria.producto.dominio.TarifaIva;
 import com.soledad.inventariopapeleria.producto.dominio.Unidad;
 import com.soledad.inventariopapeleria.producto.repositorio.CategoriaRepository;
@@ -18,6 +19,7 @@ import com.soledad.inventariopapeleria.proveedor.repositorio.ProveedorRepository
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -30,19 +32,23 @@ public class ProductoService {
     private final ProveedorRepository proveedorRepository;
     private final HistorialPreciosRepository historialRepository;
     private final AuditoriaService auditoria;
+    private final ApplicationEventPublisher eventos;
 
     public ProductoService(ProductoRepository productoRepository,
                            CategoriaRepository categoriaRepository,
                            ProveedorRepository proveedorRepository,
                            HistorialPreciosRepository historialRepository,
-                           AuditoriaService auditoria) {
+                           AuditoriaService auditoria,
+                           ApplicationEventPublisher eventos) {
         this.productoRepository = productoRepository;
         this.categoriaRepository = categoriaRepository;
         this.proveedorRepository = proveedorRepository;
         this.historialRepository = historialRepository;
         this.auditoria = auditoria;
+        this.eventos = eventos;
     }
 
+    /** Crea el producto y publica su alta en la misma transacción (RN-20). */
     @Transactional
     public ProductoDto crear(ProductoRequest req, Long actorId, boolean esAdmin) {
         validarPrecio(req.precioVenta());
@@ -64,7 +70,6 @@ public class ProductoService {
         p.setTarifaIva(TarifaIva.desde(req.tarifaIva()));
         p.setPrecioVenta(req.precioVenta());
         p.setCosto(esAdmin && req.costo() != null ? req.costo() : BigDecimal.ZERO);
-        p.setStock(0); // RN-20: inventario registra cualquier entrada inicial.
         p.setStockMinimo(req.stockMinimo());
         p.setActivo(true);
         Instant ahora = Instant.now();
@@ -72,6 +77,8 @@ public class ProductoService {
         p.setActualizadoEn(ahora);
         Producto guardado = productoRepository.save(p);
         auditoria.registrar(actorId, "CREAR_PRODUCTO", "Producto: " + guardado.getCodigoBarras());
+        int inicial = req.stockInicial() == null ? 0 : req.stockInicial();
+        eventos.publishEvent(new ProductoCreado(guardado.getId(), inicial, actorId));
         return ProductoDto.desde(guardado);
     }
 
