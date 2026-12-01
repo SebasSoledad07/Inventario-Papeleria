@@ -135,11 +135,11 @@ Al crear un producto con stock inicial, `ProductoService.crear` **no escribe el 
 
 ## Seguridad y frontend separado
 
-El frontend consume la API con la cookie de sesión (RN-49). El cliente debe leer la cookie `XSRF-TOKEN` y enviarla en la cabecera `X-XSRF-TOKEN` en cada POST, PUT o DELETE, y hacer las peticiones con `credentials: 'include'`.
+El frontend consume la API con la cookie de sesión `JSESSIONID` (RN-49). Debe usar `credentials: 'include'` y llamar a `GET /api/auth/csrf` antes del login. La respuesta emite la cookie legible `XSRF-TOKEN` y devuelve su valor en la cabecera `X-XSRF-TOKEN`, que también puede leer un frontend en un origen autorizado. Enviar ese valor en la cabecera `X-XSRF-TOKEN` de cada solicitud que modifique estado, incluidos login y logout. Un login o logout exitoso borra la cookie del token. Volver a consultar `GET /api/auth/csrf` antes de la siguiente escritura.
 
-`SameSite=Lax` funciona mientras el frontend y la API estén en el mismo sitio (por ejemplo `app.papeleria.co` y `api.papeleria.co`, o `localhost` con puertos distintos). Si el frontend queda en un dominio distinto, la cookie necesita `SameSite=None; Secure` y la protección contra CSRF depende por completo del token. Esa decisión de despliegue hay que tomarla antes de producción.
+`JSESSIONID` usa `HttpOnly` y `SameSite=Lax`. En producción, activar `SPRING_PROFILES_ACTIVE=prod` y servir por HTTPS para usar las cookies `Secure`. Mantener frontend y API en el mismo sitio. Si usan orígenes distintos, configurar `CORS_ORIGENES` como una lista de orígenes exactos separados por coma, por ejemplo `https://app.papeleria.co,https://caja.papeleria.co`. Con la lista vacía solo se admiten solicitudes de navegador del mismo origen.
 
-Swagger UI y `/v3/api-docs` solo deben estar habilitados en el perfil `dev`.
+Swagger UI y `/v3/api-docs` se habilitan con `SPRING_PROFILES_ACTIVE=dev`. Para probar operaciones de escritura desde Swagger UI, ejecutar primero `GET /api/auth/csrf` para que la UI pueda leer la cookie. El perfil `prod` bloquea el acceso a Swagger y OpenAPI.
 
 ## Convenciones de código
 

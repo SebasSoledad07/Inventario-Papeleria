@@ -7,10 +7,12 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.cookie;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.soledad.inventariopapeleria.usuario.dominio.Rol;
+import jakarta.servlet.http.Cookie;
 import java.io.ByteArrayInputStream;
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -32,8 +34,10 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
@@ -41,6 +45,7 @@ import org.springframework.test.web.servlet.ResultActions;
 @SpringBootTest(properties = {"ADMIN_INICIAL_USUARIO=", "ADMIN_INICIAL_CLAVE="})
 @AutoConfigureMockMvc
 @Import(PostgresPruebas.class)
+@ActiveProfiles("dev")
 class CajaVentasIT {
 
     private static final String CLAVE_PRUEBA = UUID.randomUUID().toString();
@@ -68,7 +73,8 @@ class CajaVentasIT {
 
     @Test
     void exigeSesionParaAbrirCaja() throws Exception {
-        api.perform(post("/api/caja/abrir").contentType(MediaType.APPLICATION_JSON).content(APERTURA))
+        api.perform(post("/api/caja/abrir").with(CajaVentasIT::conTokenCsrf)
+                        .contentType(MediaType.APPLICATION_JSON).content(APERTURA))
                 .andExpect(status().isUnauthorized());
         assertThat(entero("SELECT count(*) FROM cajas")).isZero();
     }
@@ -76,12 +82,60 @@ class CajaVentasIT {
     @Test
     void bodegueroNoPuedeAbrirCajaNiConfirmarVenta() throws Exception {
         var bodeguero = iniciarSesion("bodega", Rol.BODEGUERO);
-        api.perform(post("/api/caja/abrir").session(bodeguero)
+        api.perform(post("/api/caja/abrir").with(CajaVentasIT::conTokenCsrf).session(bodeguero)
                         .contentType(MediaType.APPLICATION_JSON).content(APERTURA))
                 .andExpect(status().isForbidden());
         confirmar(bodeguero, venta(1L, 1, 1_000)).andExpect(status().isForbidden());
         assertThat(entero("SELECT count(*) FROM cajas")).isZero();
         assertThat(entero("SELECT count(*) FROM ventas")).isZero();
+    }
+
+    @Test
+    void exigeCookieYCabeceraCsrfEnLoginCajaYLogout_RN49() throws Exception {
+        crearUsuario("caja", Rol.CAJERO);
+        var tokenInicial = api.perform(get("/api/auth/csrf"))
+                .andExpect(status().isNoContent())
+                .andExpect(cookie().httpOnly("XSRF-TOKEN", false))
+                .andReturn().getResponse().getCookie("XSRF-TOKEN");
+        assertThat(tokenInicial).isNotNull();
+
+        api.perform(post("/api/auth/login").cookie(tokenInicial)
+                        .contentType(MediaType.APPLICATION_JSON).content(credenciales("caja")))
+                .andExpect(status().isForbidden());
+        var sesion = (MockHttpSession) api.perform(post("/api/auth/login").cookie(tokenInicial)
+                        .header("X-XSRF-TOKEN", tokenInicial.getValue())
+                        .contentType(MediaType.APPLICATION_JSON).content(credenciales("caja")))
+                .andExpect(status().isOk())
+                .andExpect(cookie().maxAge("XSRF-TOKEN", 0))
+                .andReturn().getRequest().getSession(false);
+        assertThat(sesion).isNotNull();
+
+        var token = api.perform(get("/api/auth/csrf").session(sesion))
+                .andExpect(status().isNoContent())
+                .andReturn().getResponse().getCookie("XSRF-TOKEN");
+        assertThat(token).isNotNull();
+        assertThat(token.getValue()).isNotEqualTo(tokenInicial.getValue());
+
+        api.perform(post("/api/caja/abrir").session(sesion).cookie(token)
+                        .contentType(MediaType.APPLICATION_JSON).content(APERTURA))
+                .andExpect(status().isForbidden());
+        api.perform(post("/api/caja/abrir").session(sesion).cookie(token)
+                        .header("X-XSRF-TOKEN", "invalidado")
+                        .contentType(MediaType.APPLICATION_JSON).content(APERTURA))
+                .andExpect(status().isForbidden());
+        assertThat(entero("SELECT count(*) FROM cajas")).isZero();
+        api.perform(post("/api/caja/abrir").session(sesion).cookie(token)
+                        .header("X-XSRF-TOKEN", token.getValue())
+                        .contentType(MediaType.APPLICATION_JSON).content(APERTURA))
+                .andExpect(status().isOk());
+
+        api.perform(post("/api/auth/logout").session(sesion).cookie(token))
+                .andExpect(status().isForbidden());
+        api.perform(post("/api/auth/logout").session(sesion).cookie(token)
+                        .header("X-XSRF-TOKEN", token.getValue()))
+                .andExpect(status().isNoContent())
+                .andExpect(cookie().maxAge("XSRF-TOKEN", 0));
+        assertThat(sesion.isInvalid()).isTrue();
     }
 
     @Test
@@ -115,12 +169,12 @@ class CajaVentasIT {
                  "precioVenta":1500,"costo":50}
                 """;
 
-        api.perform(put(ruta + "/precio").session(bodega).contentType(MediaType.APPLICATION_JSON)
+        api.perform(put(ruta + "/precio").with(CajaVentasIT::conTokenCsrf).session(bodega).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"precioVenta\":1500}"))
                 .andExpect(status().isForbidden());
-        api.perform(put(ruta).session(bodega).contentType(MediaType.APPLICATION_JSON).content(cambio))
+        api.perform(put(ruta).with(CajaVentasIT::conTokenCsrf).session(bodega).contentType(MediaType.APPLICATION_JSON).content(cambio))
                 .andExpect(status().isForbidden());
-        api.perform(put(ruta).session(cajero).contentType(MediaType.APPLICATION_JSON).content(cambio))
+        api.perform(put(ruta).with(CajaVentasIT::conTokenCsrf).session(cajero).contentType(MediaType.APPLICATION_JSON).content(cambio))
                 .andExpect(status().isForbidden());
         assertThat(entero("SELECT precio_venta FROM productos")).isEqualTo(1_000);
         assertThat(entero("SELECT count(*) FROM historial_precios")).isZero();
@@ -128,15 +182,15 @@ class CajaVentasIT {
         String edicionBodega = """
                 {"nombre":"Cuaderno editado","categoriaId":1,"unidad":"UNIDAD","tarifaIva":"19","costo":50}
                 """;
-        api.perform(put(ruta).session(bodega).contentType(MediaType.APPLICATION_JSON).content(edicionBodega))
+        api.perform(put(ruta).with(CajaVentasIT::conTokenCsrf).session(bodega).contentType(MediaType.APPLICATION_JSON).content(edicionBodega))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.nombre").value("Cuaderno editado"))
                 .andExpect(jsonPath("$.precioVenta").value(1_000)).andExpect(jsonPath("$.costo").doesNotHaveJsonPath());
         assertThat(entero("SELECT costo FROM productos")).isEqualTo(600);
 
-        api.perform(put(ruta).session(admin).contentType(MediaType.APPLICATION_JSON).content(cambio))
+        api.perform(put(ruta).with(CajaVentasIT::conTokenCsrf).session(admin).contentType(MediaType.APPLICATION_JSON).content(cambio))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.precioVenta").value(1_500))
                 .andExpect(jsonPath("$.costo").value(50));
-        api.perform(put(ruta + "/precio").session(admin).contentType(MediaType.APPLICATION_JSON)
+        api.perform(put(ruta + "/precio").with(CajaVentasIT::conTokenCsrf).session(admin).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"precioVenta\":2000}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.precioVenta").value(2_000));
         assertThat(entero("SELECT count(*) FROM historial_precios")).isEqualTo(2);
@@ -149,7 +203,7 @@ class CajaVentasIT {
         var bodega = iniciarSesion("bodega", Rol.BODEGUERO);
         long proveedorId = crearProveedorCompra();
         String ruta = "/api/inventario/compras";
-        api.perform(post(ruta).session(bodega).contentType(MediaType.APPLICATION_JSON).content("""
+        api.perform(post(ruta).with(CajaVentasIT::conTokenCsrf).session(bodega).contentType(MediaType.APPLICATION_JSON).content("""
                         {"proveedorId":%d,"numeroFactura":"F-001",
                          "detalle":[{"productoId":%d,"cantidad":2,"costoUnitario":500}]}
                         """.formatted(proveedorId, productoId)))
@@ -536,13 +590,24 @@ class CajaVentasIT {
 
     private MockHttpSession iniciarSesion(String usuario, Rol rol) throws Exception {
         crearUsuario(usuario, rol);
-        var sesion = api.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"usuario\":\"%s\",\"clave\":\"%s\"}".formatted(usuario, CLAVE_PRUEBA)))
+        var sesion = api.perform(post("/api/auth/login").with(CajaVentasIT::conTokenCsrf)
+                        .contentType(MediaType.APPLICATION_JSON).content(credenciales(usuario)))
                 .andExpect(status().isOk()).andReturn().getRequest().getSession(false);
         assertThat(sesion).isInstanceOf(MockHttpSession.class);
         api.perform(get("/api/auth/sesion").session((MockHttpSession) sesion))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.rol").value(rol.name()));
         return (MockHttpSession) sesion;
+    }
+
+    private String credenciales(String usuario) {
+        return "{\"usuario\":\"%s\",\"clave\":\"%s\"}".formatted(usuario, CLAVE_PRUEBA);
+    }
+
+    private static MockHttpServletRequest conTokenCsrf(MockHttpServletRequest solicitud) {
+        String token = UUID.randomUUID().toString();
+        solicitud.setCookies(new Cookie("XSRF-TOKEN", token));
+        solicitud.addHeader("X-XSRF-TOKEN", token);
+        return solicitud;
     }
 
     private void crearUsuario(String usuario, Rol rol) {
@@ -565,12 +630,12 @@ class CajaVentasIT {
     }
 
     private ResultActions solicitarApertura(MockHttpSession sesion) throws Exception {
-        return api.perform(post("/api/caja/abrir").session(sesion)
+        return api.perform(post("/api/caja/abrir").with(CajaVentasIT::conTokenCsrf).session(sesion)
                 .contentType(MediaType.APPLICATION_JSON).content(APERTURA));
     }
 
     private ResultActions cerrarCaja(MockHttpSession sesion, long cajaId, int efectivoContado) throws Exception {
-        return api.perform(post("/api/caja/{id}/cerrar", cajaId).session(sesion)
+        return api.perform(post("/api/caja/{id}/cerrar", cajaId).with(CajaVentasIT::conTokenCsrf).session(sesion)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"efectivoContado\":%d}".formatted(efectivoContado)));
     }
@@ -621,12 +686,12 @@ class CajaVentasIT {
     }
 
     private ResultActions confirmar(MockHttpSession sesion, String solicitud) throws Exception {
-        return api.perform(post("/api/venta").session(sesion)
+        return api.perform(post("/api/venta").with(CajaVentasIT::conTokenCsrf).session(sesion)
                 .contentType(MediaType.APPLICATION_JSON).content(solicitud));
     }
 
     private ResultActions anular(MockHttpSession sesion, long ventaId) throws Exception {
-        return api.perform(post("/api/venta/{id}/anular", ventaId).session(sesion)
+        return api.perform(post("/api/venta/{id}/anular", ventaId).with(CajaVentasIT::conTokenCsrf).session(sesion)
                 .contentType(MediaType.APPLICATION_JSON).content("{\"motivo\":\"Prueba de caja\"}"));
     }
 
@@ -656,7 +721,7 @@ class CajaVentasIT {
 
     private ResultActions darDeAlta(MockHttpSession sesion, long categoriaId, String codigo, String unidad,
                                     Integer stockInicial) throws Exception {
-        return api.perform(post("/api/producto").session(sesion).contentType(MediaType.APPLICATION_JSON).content("""
+        return api.perform(post("/api/producto").with(CajaVentasIT::conTokenCsrf).session(sesion).contentType(MediaType.APPLICATION_JSON).content("""
                 {"nombre":"Cuaderno","codigoBarras":"%s","categoriaId":%d,"unidad":"%s","tarifaIva":"19",
                  "precioVenta":1000,"stockInicial":%s}
                 """.formatted(codigo, categoriaId, unidad, stockInicial)));
@@ -664,7 +729,7 @@ class CajaVentasIT {
 
     private ResultActions registrarCompra(MockHttpSession sesion, long proveedorId, String factura,
                                            String... lineas) throws Exception {
-        return api.perform(post("/api/inventario/compras").session(sesion).contentType(MediaType.APPLICATION_JSON)
+        return api.perform(post("/api/inventario/compras").with(CajaVentasIT::conTokenCsrf).session(sesion).contentType(MediaType.APPLICATION_JSON)
                 .content("""
                         {"proveedorId":%d,"numeroFactura":"%s","detalle":[%s]}
                         """.formatted(proveedorId, factura, String.join(",", lineas))));
