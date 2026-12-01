@@ -2,81 +2,78 @@ package com.soledad.inventariopapeleria.unitarias.inventario;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.anyLong;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.soledad.inventariopapeleria.auditoria.servicio.AuditoriaService;
 import com.soledad.inventariopapeleria.error.RecursoNoEncontrado;
-import com.soledad.inventariopapeleria.inventario.api.ConteoFisicoRequest;
-import com.soledad.inventariopapeleria.inventario.api.LineaConteo;
+import com.soledad.inventariopapeleria.inventario.dominio.ConteoDetalle;
+import com.soledad.inventariopapeleria.inventario.dominio.ConteoSesion;
+import com.soledad.inventariopapeleria.inventario.dominio.EstadoConteo;
+import com.soledad.inventariopapeleria.inventario.repositorio.ConteoDetalleRepository;
+import com.soledad.inventariopapeleria.inventario.repositorio.ConteoSesionRepository;
+import com.soledad.inventariopapeleria.inventario.repositorio.StockRepository;
 import com.soledad.inventariopapeleria.inventario.servicio.ConteoFisicoService;
 import com.soledad.inventariopapeleria.inventario.servicio.InventarioService;
-import com.soledad.inventariopapeleria.producto.dominio.Producto;
 import com.soledad.inventariopapeleria.producto.repositorio.ProductoRepository;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
-/**
- * Conteo fisico (RF-18, RN-46): ajustes solo cuando hay diferencia, en un solo
- * lote y con el motivo obligatorio (RN-22).
- */
+/** Verifica el uso del saldo capturado y la delegación de los ajustes (RN-46). */
 @ExtendWith(MockitoExtension.class)
 class ConteoFisicoServiceTest {
 
-    @Mock private ProductoRepository productoRepository;
+    @Mock private ConteoSesionRepository sesiones;
+    @Mock private ConteoDetalleRepository detalles;
+    @Mock private ProductoRepository productos;
+    @Mock private StockRepository stock;
     @Mock private InventarioService inventario;
     @Mock private AuditoriaService auditoria;
+    @Mock private ConteoSesion sesion;
 
     @InjectMocks private ConteoFisicoService servicio;
 
+    @BeforeEach
+    void sesionAbierta() {
+        when(sesiones.bloquearPorId(1L)).thenReturn(Optional.of(sesion));
+        when(sesion.getEstado()).thenReturn(EstadoConteo.ABIERTA);
+    }
+
     @Test
-    void generaAjustesSoloDondeHayDiferencia() {
-        Producto p1 = producto(1L, 10);
-        Producto p2 = producto(2L, 10);
-        Producto p3 = mock(Producto.class);
-        when(p3.getStock()).thenReturn(10);
-        when(productoRepository.findById(1L)).thenReturn(Optional.of(p1));
-        when(productoRepository.findById(2L)).thenReturn(Optional.of(p2));
-        when(productoRepository.findById(3L)).thenReturn(Optional.of(p3));
+    void ajustaSoloLasDiferenciasDelSaldoCapturado_RN46() {
+        when(detalles.findAllBySesionIdOrderByProductoId(1L))
+                .thenReturn(List.of(captura(1L, 12), captura(2L, 7), captura(3L, 10)));
 
-        var resultado = servicio.ejecutar(new ConteoFisicoRequest(List.of(
-                new LineaConteo(1L, 12),   // sobra 2
-                new LineaConteo(2L, 7),    // faltan 3
-                new LineaConteo(3L, 10))), // sin diferencia
-                25L);
+        assertThat(servicio.aplicar(1L, 25L).ajustesAplicados()).isEqualTo(2);
 
+        verify(stock).bloquearSinEsperar(List.of(1L, 2L));
         verify(inventario).ajustarPositivo(1L, 2, "conteo físico", 25L);
         verify(inventario).ajustarNegativo(2L, 3, "conteo físico", 25L);
-        verify(inventario, never()).ajustarPositivo(3L, 0, "conteo físico", 25L);
-        assertThat(resultado.ajustesAplicados()).isEqualTo(2);
-        verify(auditoria).registrar(25L, "CONTEO_FISICO", "2 ajuste(s) aplicado(s)");
+        verify(sesion).aplicar(eq(25L), any(Instant.class));
+        verifyNoInteractions(productos);
     }
 
     @Test
-    void productoInexistenteFallaSinAjustarNada() {
-        when(productoRepository.findById(8L)).thenReturn(Optional.empty());
+    void productoInexistenteNoDejaCaptura_RN46() {
+        when(productos.findById(8L)).thenReturn(Optional.empty());
 
-        assertThatThrownBy(() -> servicio.ejecutar(
-                new ConteoFisicoRequest(List.of(new LineaConteo(8L, 2))), 1L))
-                .isInstanceOf(RecursoNoEncontrado.class);
-        verify(inventario, never()).ajustarPositivo(anyLong(), anyInt(), anyString(), anyLong());
-        verify(inventario, never()).ajustarNegativo(anyLong(), anyInt(), anyString(), anyLong());
+        assertThatThrownBy(() -> servicio.registrar(1L, 8L, 2)).isInstanceOf(RecursoNoEncontrado.class);
+        verifyNoInteractions(detalles, stock, inventario);
     }
 
-    private static Producto producto(Long id, Integer stock) {
-        Producto p = mock(Producto.class);
-        when(p.getId()).thenReturn(id);
-        when(p.getStock()).thenReturn(stock);
-        return p;
+    private static ConteoDetalle captura(Long productoId, int cantidad) {
+        var detalle = new ConteoDetalle(1L, productoId);
+        detalle.capturar(cantidad, 10, Instant.EPOCH);
+        return detalle;
     }
 }

@@ -4,7 +4,7 @@ Vacíos que se detectaron al revisar el documento original. Cada uno trae una **
 
 Cuando una decisión se confirme, se convierte en una regla `RN-xx` en [02-reglas-de-negocio.md](02-reglas-de-negocio.md) y se borra de aquí. Los números D-n no se reutilizan.
 
-**Ya resueltas:** D-2 → RN-47 (anulación solo con caja abierta), D-3 → RN-46 (conteo físico en el servidor).
+**Ya resueltas:** D-2 → RN-47 (anulación solo con caja abierta), D-3 y D-7 → RN-46 (sesiones de conteo y saldo al contar).
 
 ## D-1. Prorrateo del descuento sobre el total
 
@@ -35,14 +35,6 @@ Cuando una decisión se confirme, se convierte en una regla `RN-xx` en [02-regla
 **Propuesta.** Si el descuento supera el límite, la caja pide usuario y clave de un `ADMIN` en una ventana emergente. El servicio valida las credenciales, y `ventas.descuento_autorizado_por` guarda ese usuario. La clave no se guarda ni se registra en ningún log.
 
 **Riesgo a revisar.** Esa ventana valida credenciales de administrador desde la sesión de un cajero, así que es un punto de fuerza bruta. Conviene limitar los intentos fallidos por usuario y por sesión.
-
-## D-7. Conteo físico con ventas durante la sesión
-
-**Problema.** RN-46 permite sesiones de conteo que se pausan y retoman. Si se vende un producto después de contarlo y antes de aplicar la sesión, comparar lo contado contra el stock actual genera un ajuste falso.
-
-**Propuesta.** Al registrar cada producto contado se guarda una foto del stock del sistema en ese momento (`stock_al_contar`). Al aplicar, la diferencia se calcula como `contado − (stock_actual − movimientos posteriores a la foto)`, es decir, se descuentan los movimientos que ocurrieron después del conteo de ese producto. Se muestra una vista previa de los ajustes antes de confirmar.
-
-**Alternativa.** Bloquear las ventas mientras haya una sesión abierta. Es más simple pero detiene la caja.
 
 ## D-8. El bodeguero y los costos
 

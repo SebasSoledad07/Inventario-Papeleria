@@ -139,6 +139,21 @@ Al crear un producto con stock inicial, `ProductoService.crear` **no escribe el 
 
 `ADMIN` y `BODEGUERO` pueden inactivar con `PUT /api/producto/{id}/inactivar`. Los productos inactivos quedan fuera del listado y las búsquedas normales. `DELETE /api/producto/{id}` devuelve 405 (RN-17).
 
+## Sesiones de conteo físico
+
+Los operadores de inventario (`ADMIN` y `BODEGUERO`) usan la ruta base `/api/inventario/conteo-fisico/sesiones`.
+
+| Método y ruta relativa | Operación |
+|---|---|
+| `POST` a la ruta base | Abrir la única sesión activa. |
+| `GET /abierta` | Retomar la sesión abierta y ver sus diferencias. |
+| `GET /{id}` | Consultar una sesión y sus capturas. |
+| `POST /{id}/productos/{productoId}` | Enviar `cantidadContada`. Cada nuevo conteo del producto reemplaza su captura y toma el saldo del momento. |
+| `POST /{id}/aplicar` | Aplicar los ajustes y cerrar la sesión. |
+| `POST /{id}/cancelar` | Cerrar la sesión conservando las capturas. |
+
+Registrar o consultar capturas permite que continúen las ventas. Al aplicar, el servicio reserva los saldos a ajustar sin esperar a movimientos en curso. Si un saldo está ocupado, la sesión sigue abierta y se puede volver a aplicar. Si una venta dejó saldo insuficiente para un ajuste negativo, todos los ajustes se revierten y se puede volver a contar el producto.
+
 ## Seguridad y frontend separado
 
 El frontend consume la API con la cookie de sesión `JSESSIONID` (RN-49). Debe usar `credentials: 'include'` y llamar a `GET /api/auth/csrf` antes del login. La respuesta emite la cookie legible `XSRF-TOKEN` y devuelve su valor en la cabecera `X-XSRF-TOKEN`, que también puede leer un frontend en un origen autorizado. Enviar ese valor en la cabecera `X-XSRF-TOKEN` de cada solicitud que modifique estado, incluidos login y logout. Un login o logout exitoso borra la cookie del token. Volver a consultar `GET /api/auth/csrf` antes de la siguiente escritura.

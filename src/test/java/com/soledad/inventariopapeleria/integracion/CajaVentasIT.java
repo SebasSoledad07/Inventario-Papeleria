@@ -32,6 +32,7 @@ import org.apache.poi.ss.usermodel.WorkbookFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -54,6 +55,7 @@ import org.springframework.test.web.servlet.ResultActions;
 @ActiveProfiles("dev")
 class CajaVentasIT {
 
+    private static final String SESIONES_CONTEO = "/api/inventario/conteo-fisico/sesiones";
     private static final String CLAVE_PRUEBA = UUID.randomUUID().toString();
     private static final String APERTURA = """
             {"baseEfectivo": 10000}
@@ -582,6 +584,133 @@ class CajaVentasIT {
     }
 
     @Test
+    void aperturaConcurrenteYCancelacionDejanUnaSolaSesionEditable_RN46() throws Exception {
+        var bodega = iniciarSesion("bodega", Rol.BODEGUERO);
+        var admin = iniciarSesion("admin", Rol.ADMIN);
+        long productoId = crearProducto(10);
+        var inicio = new CyclicBarrier(2);
+        try (var ejecutor = Executors.newFixedThreadPool(2)) {
+            var primera = ejecutor.submit(() -> {
+                inicio.await(10, TimeUnit.SECONDS);
+                return abrirConteo(bodega).andReturn().getResponse().getStatus();
+            });
+            var segunda = ejecutor.submit(() -> {
+                inicio.await(10, TimeUnit.SECONDS);
+                return abrirConteo(admin).andReturn().getResponse().getStatus();
+            });
+            assertThat(List.of(primera.get(20, TimeUnit.SECONDS), segunda.get(20, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(201, 400);
+        }
+        long sesionId = jdbc.sql("SELECT id FROM conteo_sesion WHERE estado = 'ABIERTA'").query(Long.class).single();
+        capturarConteo(bodega, sesionId, productoId, 8).andExpect(status().isOk());
+        cerrarConteo(admin, sesionId, "cancelar").andExpect(status().isOk())
+                .andExpect(jsonPath("$.estado").value("CANCELADA"))
+                .andExpect(jsonPath("$.detalles.length()").value(1));
+        api.perform(get(SESIONES_CONTEO + "/abierta").session(admin)).andExpect(status().isNotFound());
+        capturarConteo(bodega, sesionId, productoId, 9).andExpect(status().isBadRequest());
+        cerrarConteo(admin, sesionId, "aplicar").andExpect(status().isBadRequest());
+        cerrarConteo(admin, sesionId, "cancelar").andExpect(status().isBadRequest());
+        assertThat(stock(productoId)).isEqualTo(10);
+        abrirConteo(admin).andExpect(status().isCreated());
+        assertThat(entero("SELECT count(*) FROM conteo_sesion WHERE estado = 'ABIERTA'")).isEqualTo(1);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"8, -2, 5", "10, 0, 7", "12, 2, 9"})
+    void ventaDuranteConteoConservaSuDescuentoDeStock_RN46(int contado, int diferencia, int saldoFinal)
+            throws Exception {
+        var bodega = iniciarSesion("bodega", Rol.BODEGUERO);
+        var admin = iniciarSesion("admin", Rol.ADMIN);
+        var cajero = iniciarSesion("caja", Rol.CAJERO);
+        long productoId = crearProducto(10);
+        long sesionId = crearConteo(bodega);
+
+        capturarConteo(bodega, sesionId, productoId, contado).andExpect(status().isOk())
+                .andExpect(jsonPath("$.stockAlContar").value(10))
+                .andExpect(jsonPath("$.diferencia").value(diferencia));
+        bodega.invalidate();
+        abrirCaja(cajero);
+        confirmar(cajero, venta(productoId, 3, 3_000)).andExpect(status().isOk());
+        assertThat(stock(productoId)).isEqualTo(7);
+
+        api.perform(get(SESIONES_CONTEO + "/abierta").session(admin)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(sesionId))
+                .andExpect(jsonPath("$.detalles[0].stockAlContar").value(10))
+                .andExpect(jsonPath("$.detalles[0].diferencia").value(diferencia));
+        int cantidadAjustes = diferencia == 0 ? 0 : 1;
+        cerrarConteo(admin, sesionId, "aplicar").andExpect(status().isOk())
+                .andExpect(jsonPath("$.ajustesAplicados").value(cantidadAjustes));
+        assertThat(stock(productoId)).isEqualTo(saldoFinal);
+        assertThat(entero("SELECT count(*) FROM movimientos_inventario WHERE tipo LIKE 'AJUSTE_%'"))
+                .isEqualTo(cantidadAjustes);
+        if (cantidadAjustes > 0) {
+            assertThat(entero("""
+                    SELECT count(*) FROM movimientos_inventario
+                    WHERE tipo = '%s' AND cantidad = %d AND stock_resultante = %d AND motivo = 'conteo físico'
+                    """.formatted(diferencia > 0 ? "AJUSTE_POSITIVO" : "AJUSTE_NEGATIVO",
+                    Math.abs(diferencia), saldoFinal))).isEqualTo(1);
+        }
+        api.perform(get(SESIONES_CONTEO + "/{id}", sesionId).session(admin))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.estado").value("APLICADA"))
+                .andExpect(jsonPath("$.aplicadoPor").isNumber());
+        cerrarConteo(admin, sesionId, "aplicar").andExpect(status().isBadRequest());
+        capturarConteo(admin, sesionId, productoId, contado).andExpect(status().isBadRequest());
+        assertThat(stock(productoId)).isEqualTo(saldoFinal);
+    }
+
+    @Test
+    void capturaDuranteMovimientoYAplicacionPuedeReintentarse_RN46() throws Exception {
+        var admin = iniciarSesion("admin", Rol.ADMIN);
+        long productoId = crearProducto(10);
+        long sesionId = crearConteo(admin);
+        try (var ejecutor = Executors.newSingleThreadExecutor();
+             var bloqueo = bloquearFila("SELECT id FROM productos WHERE id = ? FOR NO KEY UPDATE", productoId)) {
+            ejecutor.submit(() -> capturarConteo(admin, sesionId, productoId, 12))
+                    .get(10, TimeUnit.SECONDS).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.stockAlContar").value(10));
+            ejecutor.submit(() -> cerrarConteo(admin, sesionId, "aplicar"))
+                    .get(10, TimeUnit.SECONDS).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.mensaje", containsString("movimiento de inventario en curso")));
+            bloqueo.rollback();
+        }
+        cerrarConteo(admin, sesionId, "aplicar").andExpect(status().isOk());
+        assertThat(stock(productoId)).isEqualTo(12);
+    }
+
+    @Test
+    void ventaQueDejaSaldoInsuficienteRevierteTodosLosAjustes_RN19_RN46() throws Exception {
+        var admin = iniciarSesion("admin", Rol.ADMIN);
+        var cajero = iniciarSesion("caja", Rol.CAJERO);
+        long primero = crearProducto(10);
+        long segundo = jdbc.sql("""
+                INSERT INTO productos (codigo_barras, nombre, categoria_id, unidad, tarifa_iva, precio_venta, stock, costo)
+                SELECT '2000000000015', 'Lápiz', categoria_id, unidad, tarifa_iva, precio_venta, stock, costo
+                FROM productos WHERE id = ? RETURNING id
+                """).param(primero).query(Long.class).single();
+        long sesionId = crearConteo(admin);
+        capturarConteo(admin, sesionId, primero, 12).andExpect(status().isOk());
+        capturarConteo(admin, sesionId, segundo, 2).andExpect(status().isOk());
+        abrirCaja(cajero);
+        confirmar(cajero, venta(segundo, 3, 3_000)).andExpect(status().isOk());
+
+        cerrarConteo(admin, sesionId, "aplicar").andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.mensaje", containsString("Stock insuficiente")));
+        assertThat(stock(primero)).isEqualTo(10);
+        assertThat(stock(segundo)).isEqualTo(7);
+        assertThat(entero("SELECT count(*) FROM movimientos_inventario WHERE tipo LIKE 'AJUSTE_%'")).isZero();
+        api.perform(get(SESIONES_CONTEO + "/abierta").session(admin))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.detalles.length()").value(2));
+
+        capturarConteo(admin, sesionId, segundo, 5).andExpect(status().isOk())
+                .andExpect(jsonPath("$.stockAlContar").value(7))
+                .andExpect(jsonPath("$.diferencia").value(-2));
+        cerrarConteo(admin, sesionId, "aplicar").andExpect(status().isOk())
+                .andExpect(jsonPath("$.ajustesAplicados").value(2));
+        assertThat(stock(primero)).isEqualTo(12);
+        assertThat(stock(segundo)).isEqualTo(5);
+    }
+
+    @Test
     void cajaCerradaRechazaLaAnulacionSinCambiarLaVentaNiElStock_RN47() throws Exception {
         var cajero = iniciarSesion("caja", Rol.CAJERO);
         var admin = iniciarSesion("admin", Rol.ADMIN);
@@ -813,6 +942,26 @@ class CajaVentasIT {
     private ResultActions solicitarApertura(MockHttpSession sesion) throws Exception {
         return api.perform(post("/api/caja/abrir").with(CajaVentasIT::conTokenCsrf).session(sesion)
                 .contentType(MediaType.APPLICATION_JSON).content(APERTURA));
+    }
+
+    private ResultActions abrirConteo(MockHttpSession sesion) throws Exception {
+        return api.perform(post(SESIONES_CONTEO).with(CajaVentasIT::conTokenCsrf).session(sesion));
+    }
+
+    private long crearConteo(MockHttpSession sesion) throws Exception {
+        abrirConteo(sesion).andExpect(status().isCreated());
+        return jdbc.sql("SELECT id FROM conteo_sesion WHERE estado = 'ABIERTA'").query(Long.class).single();
+    }
+
+    private ResultActions capturarConteo(MockHttpSession sesion, long id, long productoId, int cantidad) throws Exception {
+        return api.perform(post(SESIONES_CONTEO + "/{id}/productos/{productoId}", id, productoId)
+                .with(CajaVentasIT::conTokenCsrf).session(sesion).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"cantidadContada\":%d}".formatted(cantidad)));
+    }
+
+    private ResultActions cerrarConteo(MockHttpSession sesion, long id, String operacion) throws Exception {
+        return api.perform(post(SESIONES_CONTEO + "/{id}/" + operacion, id)
+                .with(CajaVentasIT::conTokenCsrf).session(sesion));
     }
 
     private ResultActions cerrarCaja(MockHttpSession sesion, long cajaId, int efectivoContado) throws Exception {

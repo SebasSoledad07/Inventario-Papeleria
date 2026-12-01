@@ -1,9 +1,7 @@
 package com.soledad.inventariopapeleria.inventario.api;
 
-import com.soledad.inventariopapeleria.inventario.servicio.ConteoFisicoService;
 import com.soledad.inventariopapeleria.inventario.servicio.InventarioService;
 import com.soledad.inventariopapeleria.usuario.seguridad.UsuarioDatos;
-import jakarta.validation.Valid;
 import java.util.List;
 import java.util.Map;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -19,11 +17,8 @@ import org.springframework.web.bind.annotation.RestController;
 public class InventarioController {
 
     private final InventarioService servicio;
-    private final ConteoFisicoService conteoFisico;
-
-    public InventarioController(InventarioService servicio, ConteoFisicoService conteoFisico) {
+    public InventarioController(InventarioService servicio) {
         this.servicio = servicio;
-        this.conteoFisico = conteoFisico;
     }
 
     @PostMapping("/{id}/ajuste-positivo")
@@ -43,11 +38,6 @@ public class InventarioController {
     @GetMapping("/productos/{id}/kardex")
     public List<MovimientoDto> kardex(@PathVariable Long id) {
         return servicio.consultarKardex(id);
-    }
-
-    @PostMapping("/conteo-fisico")
-    public ConteoFisicoResultado conteoFisico(@Valid @RequestBody ConteoFisicoRequest request) {
-        return conteoFisico.ejecutar(request, actor());
     }
 
     private Long actor() {

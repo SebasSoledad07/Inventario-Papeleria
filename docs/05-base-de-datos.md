@@ -7,7 +7,7 @@ Motor: **PostgreSQL 16 o superior**. El esquema vive en migraciones Flyway, no e
 | `src/main/resources/db/migration/V1__esquema_inicial.sql` | Tablas, índices, triggers, datos iniciales |
 | `src/main/resources/db/migration/V2__vista_estado_stock.sql` | Vista `v_estado_stock` (RF-30 a RF-33) |
 | `src/main/resources/db/migration/V3__precio_pendiente_producto_inactivo.sql` | Precio pendiente para productos inactivos y primer precio en el historial (RN-48, RN-07) |
-| `V4__conteo_fisico_sesiones.sql` *(prevista, RN-46)* | Tablas `conteo_sesion` y `conteo_detalle` |
+| `src/main/resources/db/migration/V4__conteo_fisico_sesiones.sql` | Sesiones persistentes y capturas de stock por producto (RN-46) |
 | [`consultas-sql.md`](consultas-sql.md) | Consultas de reportes y operaciones críticas |
 
 **Una migración ya aplicada nunca se edita.** Cualquier cambio de esquema es una migración nueva (`V3__...`, `V4__...`) y se refleja en este documento. Esto se verifica en el CI.
@@ -83,12 +83,8 @@ El precio de venta pasa a aceptar `NULL`, con una restricción que lo exige mayo
 | Tabla | Columnas principales |
 |---|---|
 | `conteo_sesion` | `id`, `estado` (`ABIERTA`, `APLICADA`, `CANCELADA`, con `CHECK`), `creado_por` → `usuarios`, `creado_en`, `cerrado_en`, `aplicado_por` |
-| `conteo_detalle` | `id`, `sesion_id` → `conteo_sesion`, `producto_id` → `productos`, `cantidad_contada`, `stock_al_contar` (foto del stock del sistema, ver D-7), `contado_en`; único por `(sesion_id, producto_id)` |
+| `conteo_detalle` | `id`, `sesion_id` → `conteo_sesion`, `producto_id` → `productos`, `cantidad_contada`, `stock_al_contar` (saldo del sistema en la captura), `contado_en`; único por `(sesion_id, producto_id)` |
 
 - Un índice único parcial sobre `conteo_sesion` garantiza una sola sesión `ABIERTA` a la vez.
 - `cantidad_contada` y `stock_al_contar` usan el mismo tipo que `productos.stock`.
 - Índices explícitos sobre las llaves foráneas.
-
-## Pendientes de modelo
-
-Ver [08-decisiones-pendientes.md](08-decisiones-pendientes.md): D-7 (conteo con ventas durante la sesión) puede afectar las columnas de `conteo_detalle`.
