@@ -24,6 +24,7 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -83,8 +84,50 @@ class CajaVentasIT {
 
     @BeforeEach
     void reiniciarDatos() {
-        jdbc.sql("TRUNCATE TABLE usuarios, categorias, proveedores RESTART IDENTITY CASCADE").update();
+        jdbc.sql("TRUNCATE TABLE usuarios, categorias, proveedores, clientes RESTART IDENTITY CASCADE").update();
         jdbc.sql("UPDATE consecutivos SET ultimo = 0 WHERE nombre = 'VENTA'").update();
+    }
+
+    @Test
+    void listaVentasConYSinFiltros_RF27_RN39() throws Exception {
+        var admin = iniciarSesion("admin", Rol.ADMIN);
+        var cajero = iniciarSesion("caja", Rol.CAJERO);
+        api.perform(get("/api/venta").session(admin))
+                .andExpect(status().isOk()).andExpect(jsonPath("$").isEmpty());
+
+        long productoId = crearProducto(2);
+        abrirCaja(admin);
+        abrirCaja(cajero);
+        confirmar(admin, venta(productoId, 1, 1_000)).andExpect(status().isOk());
+        confirmar(cajero, venta(productoId, 1, 1_000)).andExpect(status().isOk());
+
+        long clienteId = jdbc.sql("""
+                INSERT INTO clientes (tipo_documento, numero_documento, nombre)
+                VALUES ('CC', '12345', 'Cliente de prueba') RETURNING id
+                """).query(Long.class).single();
+        String fechaPrimera = "2026-11-29T09:00:00-05:00";
+        String fechaSegunda = "2026-11-30T10:00:00-05:00";
+        jdbc.sql("UPDATE ventas SET fecha = ?, cliente_id = ? WHERE consecutivo = 1")
+                .params(OffsetDateTime.parse(fechaPrimera), clienteId).update();
+        jdbc.sql("UPDATE ventas SET fecha = ? WHERE consecutivo = 2")
+                .param(OffsetDateTime.parse(fechaSegunda)).update();
+        int cajeroId = entero("SELECT id FROM usuarios WHERE usuario = 'caja'");
+
+        api.perform(get("/api/venta").session(admin))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[*].consecutivo", contains(2, 1)));
+        api.perform(get("/api/venta").session(cajero).param("desde", fechaSegunda))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[*].consecutivo", contains(2)));
+        api.perform(get("/api/venta").session(admin).param("hasta", fechaPrimera))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[*].consecutivo", contains(1)));
+        api.perform(get("/api/venta").session(admin).param("consecutivo", "1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[*].consecutivo", contains(1)));
+        api.perform(get("/api/venta").session(admin).param("cajeroId", String.valueOf(cajeroId)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[*].consecutivo", contains(2)));
+        api.perform(get("/api/venta").session(admin).param("clienteId", String.valueOf(clienteId)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[*].consecutivo", contains(1)));
+        api.perform(get("/api/venta").session(admin).param("desde", fechaPrimera).param("hasta", fechaSegunda)
+                        .param("cajeroId", String.valueOf(cajeroId)).param("clienteId", String.valueOf(clienteId)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$").isEmpty());
     }
 
     @Test
